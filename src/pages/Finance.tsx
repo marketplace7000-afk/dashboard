@@ -264,9 +264,9 @@ function CalendarTab({ month, setMonth, meta, linkForm, onLinkFormUsed, onMetaCh
   const syncNow = async () => {
     setSyncBusy(true);
     try {
-      const r = await apiPost<{ loans: number; investors: number; restored: number; ozon: string; wb: string }>('/api/finance/sync', {});
+      const r = await apiPost<{ loans: number; payouts: number; restored: number; ozon: string; wb: string }>('/api/finance/sync', {});
       const d = r.data;
-      setToast(`Кредиты: +${d.loans} · инвесторы: +${d.investors}${d.restored ? ` · возвращено ${d.restored}` : ''} · Ozon: ${d.ozon} · WB: ${d.wb}`);
+      setToast(`Кредиты: +${d.loans} · прогноз выплат: +${d.payouts}${d.restored ? ` · возвращено ${d.restored}` : ''} · Ozon: ${d.ozon} · WB: ${d.wb}`);
       void reload(); onMetaChange?.();
     } catch (e) { setToast('Не обновилось: ' + errText(e)); } finally { setSyncBusy(false); }
   };
@@ -290,7 +290,7 @@ function CalendarTab({ month, setMonth, meta, linkForm, onLinkFormUsed, onMetaCh
     const back = chosen.filter(o => isGuardedKey(o.key) && o.date >= meta.today && o.status !== 'Исполнено').length;
     const days = [...new Set(chosen.map(o => ddmm(o.date)))];
     if (!window.confirm(`Удалить ${sel.size} ${sel.size === 1 ? 'строку' : 'строк(и)'}${days.length ? ` (${days.length > 8 ? `${days.length} дней` : days.join(', ')})` : ''} на ${rub(sum)}?`
-      + (back ? `\n\n${back} из них — платежи по графику (Альт1, Ко-Фи, займ Ozon, инвесторы) и выплаты WB/Ozon. Агент вернёт их при ближайшей сверке (08:06, 12:06 или 18:06), чтобы они не потерялись. Убрать такой платёж насовсем — статус «Отменено».` : '')
+      + (back ? `\n\n${back} из них — платежи Альт1 / Ко-Фи и выплаты WB/Ozon. Сайт вернёт их при ближайшей сверке (08:06, 12:06 или 18:06), чтобы они не потерялись. Убрать такой платёж насовсем — статус «Отменено».` : '')
       + (sel.size - back > 0 ? '\n\nОстальные строки вернуть будет нельзя.' : ''))) return;
     setCopyBusy(true);
     try {
@@ -373,7 +373,7 @@ function CalendarTab({ month, setMonth, meta, linkForm, onLinkFormUsed, onMetaCh
         <span className="fin-spacer" />
         <button className="btn" onClick={() => void reload()} disabled={busy} title="Обновить"><ArrowClockwiseIcon /></button>
         <button className="btn fin-sync" onClick={() => void syncNow()} disabled={syncBusy}
-          title="Забрать выплаты Ozon и WB из кабинетов сейчас и поставить недостающие будущие платежи по кредитам (Альт1, Ко-Фи, займ Ozon) и инвесторам">
+          title="Забрать выплаты Ozon и WB из кабинетов сейчас и поставить недостающие будущие платежи Альт1 и Ко-Фи и прогноз выплат до конца следующего года (сайт делает это и сам в 08:06, 12:06, 18:06)">
           <ArrowClockwiseIcon className={syncBusy ? 'spin' : ''} /> {syncBusy ? 'Обновляю…' : 'Выплаты и кредиты'}
         </button>
         <button className="btn btn-primary" onClick={() => setForm({ date: v && month === v.today.slice(0, 7) ? v.today : `${month}-01`, type: 'out', status: 'План' })}><PlusIcon /> Операция</button>

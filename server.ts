@@ -205,9 +205,10 @@ function scheduleCacheWarm() {
   // «Финансы» ← выплаты Ozon (23.11.2026, согласовано с диспетчером API): 08:06, 12:06, 18:06 МСК; 08:36 — повтор, если утро не прошло.
   everyAligned(SLOTS.finOzon, () => {
     if (![8, 12, 18].includes(mskHour())) return;
-    // 30.11: сначала вернуть удалённые будущие строки по графику (кредиты, вклады, выплаты), потом сверить выплаты Ozon
+    // 30.11: сначала вернуть удалённые и поставить недостающие будущие строки (Альт1, Ко-Фи, новые кредиты, прогноз выплат до конца
+    // следующего года — решение владельца «чтобы после удаления всё подтягивалось само»), потом сверить выплаты Ozon
     import('./api/_lib/finance')
-      .then(f => { try { f.snapSchedules(); f.restoreGuarded(); } catch (e) { console.warn('[finance] возврат строк по графику не прошёл:', (e as Error).message); } })
+      .then(f => { try { f.restoreGuarded(); f.ensureSchedules('Сверка графиков'); } catch (e) { console.warn('[finance] возврат строк по графику не прошёл:', (e as Error).message); } })
       .then(() => import('./api/_lib/financeOzon'))
       .then(m => m.syncOzonPayouts())
       .catch(e => console.warn('[finance-ozon] проход не запущен:', (e as Error).message));

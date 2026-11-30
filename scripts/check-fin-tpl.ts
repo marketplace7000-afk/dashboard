@@ -77,6 +77,23 @@ const check = (name: string, got: unknown, want: unknown) => {
     const e1 = f.ensureSchedules('кнопка', '2026-11-30');
     check('кнопка вернула 2 платежа действующего кредита, погашенный — нет', [e1.loans, ['K-1#10', 'K-1#11', 'K-9#1'].map(k => f.allOps().some(o => o.key === k))], [2, [true, true, false]]);
     check('повторное нажатие ничего не добавляет', f.ensureSchedules('кнопка', '2026-11-30').loans, 0);
+
+    // займ Ozon (K-5) сверка не ставит — решение владельца 30.11
+    f.saveLoan({ loan: { id: 'K-5', lender: 'Ozon Кредит', status: 'Действует' } }, 'проверка');
+    const oz = mk('Ozon Кредит · платёж 7', 'out', 'K-5#7', '2027-01-13');
+    f.snapSchedules(); f.deleteOp(oz.id, 'Владелец');
+    check('займ Ozon не возвращается ни сверкой, ни кнопкой', [f.restoreGuarded('Сверка графиков', '2026-11-30').restored, f.ensureSchedules('кнопка', '2026-11-30').loans, f.allOps().some(o => o.key === 'K-5#7')], [0, 0, false]);
+
+    // прогноз выплат до конца следующего года: среды Ozon, медиана последних 8, удалили — встаёт снова, «Отменено» — нет
+    const ozPay = (date: string, plan: number) => f.saveOp({ date, type: 'in', cat: 'Выплата Ozon', descr: 'Ozon', plan, fact: null, status: 'Подтверждено', account: 'Альт1', source: 'Ozon API', resp: '', comment: '', key: 'OZ#' + date }, 'Ozon API');
+    [['2026-11-25', 2328112], ['2026-12-02', 2702609], ['2026-12-09', 5171321], ['2026-12-16', 12086572]].forEach(([d, v]) => ozPay(d as string, v as number));
+    const n1 = f.ensurePayoutForecasts('Прогноз выплат', '2026-11-30');
+    const fc = f.allOps().filter(o => o.cat === 'Выплата Ozon' && o.status === 'Прогноз').sort((x, y) => x.date.localeCompare(y.date));
+    check('прогноз Ozon: с 23.12 по средам до 29.12.2027, медиана', [n1, fc[0].date, fc[fc.length - 1].date, fc[0].plan], [54, '2026-12-23', '2027-12-29', 3936965]);
+    f.deleteOp(fc[3].id, 'Владелец');
+    f.saveOp({ ...fc[4], status: 'Отменено' }, 'Владелец');
+    f.finDb().prepare('DELETE FROM fin_restore').run();
+    check('удалённый прогноз встаёт снова, отменённый — нет', f.ensurePayoutForecasts('Прогноз выплат', '2026-11-30'), 1);
   } finally { f.closeFinDb(); rmSync(dir, { recursive: true, force: true }); }
   if (fails) { console.error(`check-fin-tpl: ошибок ${fails}`); process.exit(1); }
   console.log('check-fin-tpl: всё верно');

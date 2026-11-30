@@ -360,17 +360,63 @@ export function snapSchedules(): number {
   });
   return n;
 }
+/** Кредиты, которые сверка не ставит сама (решение владельца 30.11: только Альт1 и Ко-Фи; займ Ozon Ozon удерживает из выплаты сам). */
+export function autoLoanSkip(): Set<string> {
+  const r = finDb().prepare("SELECT v FROM fin_setting WHERE k = 'auto_loans_skip'").get() as { v: string } | undefined;
+  try { return new Set(r ? JSON.parse(r.v) : ['K-5']); } catch (e) { console.warn('[finance] список исключённых кредитов не читается:', (e as Error).message); return new Set(['K-5']); }
+}
+const PAYOUT_FC = [
+  { cat: 'Выплата Ozon', pre: 'OZ#', wd: 3, descr: 'Ozon Avto Vibe · прогноз недельной выплаты', who: 'Прогноз выплат' },
+  { cat: 'Выплата Wildberries', pre: 'WB#', wd: 2, descr: 'WB ИП Алешко · прогноз недельной выплаты', who: 'Прогноз выплат' },
+] as const;
 /**
- * Поставить недостающие будущие платежи (30.11, кнопка «Выплаты и кредиты»):
- *  • кредиты — по запомненному графику (fin_sched), только действующие кредиты, дата не раньше сегодня, ключа в календаре нет;
- *  • инвесторы — по условиям действующих вкладов (как при сохранении вклада), только недостающие строки.
- * Ничего не удаляет и не меняет. Убрать платёж насовсем — статус «Отменено» (строка остаётся, ключ занят).
+ * Будущие выплаты площадок до конца следующего года (30.11): каждую неделю (Ozon — среда, WB — вторник) после последней
+ * известной выплаты — строка «Прогноз» с медианой последних 8 выплат. Настоящая сумма из кабинета заменяет её по ключу (OZ#/WB# дата).
+ * Нет строки (удалили) — ставим снова; «Отменено» — ключ занят, не ставим. Прогноз, который никто не правил, подтягивает свежую медиану.
  */
-export function ensureSchedules(who: string, today = mskToday()): { loans: number; investors: number } {
+export function ensurePayoutForecasts(who: string, today = mskToday()): number {
+  const until = `${Number(today.slice(0, 4)) + 1}-12-31`;
+  const ops = allOps();
+  let n = 0;
+  for (const p of PAYOUT_FC) {
+    const mine = ops.filter(o => o.type === 'in' && o.cat === p.cat);
+    const real = mine.filter(o => o.status !== 'Прогноз' && o.status !== 'Отменено' && o.status !== 'Перенесено' && o.plan > 0).sort((x, y) => x.date.localeCompare(y.date));
+    if (real.length < 3) continue;   // не на чем считать
+    const last8 = real.slice(-8).map(o => (o.status === 'Исполнено' && o.fact !== null ? o.fact : o.plan)).sort((x, y) => x - y);
+    const med = Math.round(last8.length % 2 ? last8[(last8.length - 1) / 2] : (last8[last8.length / 2 - 1] + last8[last8.length / 2]) / 2);
+    const acc = real[real.length - 1].account;
+    let d = dayNum(real[real.length - 1].date) + 7;
+    while ((new Date(d * 86_400_000).getUTCDay()) !== p.wd) d++;
+    if (d < dayNum(today)) d += Math.ceil((dayNum(today) - d) / 7) * 7;
+    for (; dayStr(d) <= until; d += 7) {
+      const date = dayStr(d), key = p.pre + date;
+      const near = mine.find(o => o.key === key || Math.abs(dayNum(o.date) - d) <= 3);
+      if (near) {
+        if (near.key === key && near.status === 'Прогноз' && near.fact === null && near.updatedBy === p.who && Math.abs(near.plan - med) > 1)
+          { finDb().prepare('UPDATE fin_op SET plan = ?, updated_at = ? WHERE id = ?').run(med, now(), near.id); }
+        continue;
+      }
+      finDb().prepare(INS).run(params({ date, type: 'in', cat: p.cat, descr: p.descr, plan: med, fact: null, status: 'Прогноз', account: acc, source: p.who, resp: '',
+        comment: 'медиана последних 8 выплат; сверка заменит суммой из кабинета, когда площадка её покажет', key }, p.who));
+      n++;
+    }
+  }
+  return n;
+}
+/**
+ * Поставить недостающие будущие строки (30.11, решение владельца: «если удалили и забыли вернуть — пусть подтягиваются сами»).
+ * Сверка в 08:06, 12:06, 18:06 МСК и кнопка «Выплаты и кредиты»:
+ *  • кредиты — по запомненному графику (fin_sched): действующие кредиты, кроме исключённых (займ Ozon), дата не раньше сегодня, ключа в календаре нет;
+ *    новый кредит, заведённый с графиком во вкладке «Кредиты», попадает сюда сам;
+ *  • выплаты Ozon и WB — прогноз по неделям до конца следующего года (ensurePayoutForecasts).
+ * Ничего не удаляет. Убрать платёж насовсем — статус «Отменено» (строка остаётся, ключ занят).
+ */
+export function ensureSchedules(who: string, today = mskToday()): { loans: number; payouts: number } {
   snapSchedules();
   const have = new Set((finDb().prepare('SELECT key FROM fin_op WHERE key IS NOT NULL').all() as Array<{ key: string }>).map(r => r.key));
-  const active = new Set((finDb().prepare("SELECT id FROM fin_loan WHERE status = 'Действует'").all() as Array<{ id: string }>).map(r => r.id));
-  const res = { loans: 0, investors: 0 };
+  const skip = autoLoanSkip();
+  const active = new Set((finDb().prepare("SELECT id FROM fin_loan WHERE status = 'Действует'").all() as Array<{ id: string }>).map(r => r.id).filter(id => !skip.has(id)));
+  const res = { loans: 0, payouts: 0 };
   tx(() => {
     for (const r of finDb().prepare('SELECT key, op FROM fin_sched ORDER BY key').all() as Array<{ key: string; op: string }>) {
       if (have.has(r.key) || !active.has(r.key.split('#')[0])) continue;
@@ -380,18 +426,15 @@ export function ensureSchedules(who: string, today = mskToday()): { loans: numbe
       finDb().prepare(INS).run(params({ ...o, key: r.key, status: done ? 'План' : o.status, fact: done ? null : o.fact }, who));
       have.add(r.key); res.loans++;
     }
-    for (const c of dealsCalc()) {
-      const miss = investorSchedule(c, today).filter(o => o.key && !have.has(o.key));
-      insertOps(miss, who); miss.forEach(o => have.add(o.key!)); res.investors += miss.length;
-    }
+    res.payouts = ensurePayoutForecasts(who, today);
   });
-  if (res.loans || res.investors) log(who, 'op.schedule', res);
+  if (res.loans || res.payouts) { log(who, 'op.schedule', res); console.warn(`[finance] поставлены недостающие строки: кредиты ${res.loans}, прогноз выплат ${res.payouts} (${who})`); }
   return res;
 }
-/** Кнопка «Выплаты и кредиты»: графики кредитов и вкладов, возврат удалённых, выплаты Ozon и WB из кабинетов. */
-export async function syncAll(who: string): Promise<{ loans: number; investors: number; restored: number; ozon: string; wb: string }> {
-  const sch = ensureSchedules(who);
+/** Кнопка «Выплаты и кредиты»: графики кредитов, прогноз выплат, возврат удалённых, выплаты Ozon и WB из кабинетов. */
+export async function syncAll(who: string): Promise<{ loans: number; payouts: number; restored: number; ozon: string; wb: string }> {
   const restored = restoreGuarded(who).restored;
+  const sch = ensureSchedules(who);
   const say = (s: { ok: boolean; error?: string; added: number; updated: number } | null, skip?: string) =>
     skip ?? (!s ? 'не настроено' : s.ok ? `новых ${s.added}, исправлено ${s.updated}` : 'не прочитано: ' + (s.error ?? ''));
   const oz = await import('./financeOzon'); const wb = await import('./financeWb');
@@ -410,7 +453,7 @@ export function restoreGuarded(who = 'Сверка графиков', today = ms
       try { o = JSON.parse(r.op); } catch (e) { console.warn('[finance] строка для возврата не читается:', r.key, (e as Error).message); }
       const has = finDb().prepare('SELECT 1 FROM fin_op WHERE key = ?').get(r.key);
       finDb().prepare('DELETE FROM fin_restore WHERE key = ?').run(r.key);
-      if (!o || has || o.date < today) continue;
+      if (!o || has || o.date < today || autoLoanSkip().has(r.key.split('#')[0])) continue;
       const res = finDb().prepare(INS).run(params({ ...o, key: r.key }, who));
       if (o.items?.length) writeItems(Number(res.lastInsertRowid), o.items);
       keys.push(r.key);

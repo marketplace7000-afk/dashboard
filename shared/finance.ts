@@ -164,8 +164,8 @@ export function dayOrder(a: Pick<FinOp, 'id' | 'type' | 'pos'>, b: Pick<FinOp, '
   if (pa === null && pb !== null) return 1;
   return a.type === b.type ? a.id - b.id : a.type === 'in' ? -1 : 1;
 }
-/** Ключи строк по графику (кредиты, вклады, выплаты площадок): удалённую будущую строку агент вернёт при сверке (30.11). */
-export const isGuardedKey = (k: string | null | undefined) => !!k && /^(K-|INV-|OZ#|WB#)/.test(k);
+/** Ключи строк, которые сверка ставит сама (30.11): платежи по кредитам и выплаты площадок. Удалённую будущую — вернёт. */
+export const isGuardedKey = (k: string | null | undefined) => !!k && /^(K-|OZ#|WB#)/.test(k);
 /** Будущие выплаты по вкладу для календаря (ключи `${id}#…`). */
 export function investorSchedule(c: DealCalc, today: string): NewOp[] {
   if (c.status !== 'Действует') return [];

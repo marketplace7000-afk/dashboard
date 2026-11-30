@@ -205,7 +205,10 @@ function scheduleCacheWarm() {
   // «Финансы» ← выплаты Ozon (23.11.2026, согласовано с диспетчером API): 08:06, 12:06, 18:06 МСК; 08:36 — повтор, если утро не прошло.
   everyAligned(SLOTS.finOzon, () => {
     if (![8, 12, 18].includes(mskHour())) return;
-    import('./api/_lib/financeOzon')
+    // 30.11: сначала вернуть удалённые будущие строки по графику (кредиты, вклады, выплаты), потом сверить выплаты Ozon
+    import('./api/_lib/finance')
+      .then(f => { try { f.restoreGuarded(); } catch (e) { console.warn('[finance] возврат строк по графику не прошёл:', (e as Error).message); } })
+      .then(() => import('./api/_lib/financeOzon'))
       .then(m => m.syncOzonPayouts())
       .catch(e => console.warn('[finance-ozon] проход не запущен:', (e as Error).message));
   });
@@ -214,6 +217,20 @@ function scheduleCacheWarm() {
     import('./api/_lib/financeOzon')
       .then(m => { const s = m.ozState(); if (s && !s.ok) return m.syncOzonPayouts('повтор после неудачного утра'); })
       .catch(e => console.warn('[finance-ozon] повтор не запущен:', (e as Error).message));
+  });
+
+  // Выплаты WB → платёжный календарь (30.11.2026): суммы заявок из еженедельных отчётов WB, как у Ozon — 3 раза в день.
+  everyAligned(SLOTS.finWb, () => {
+    if (![8, 12, 18].includes(mskHour())) return;
+    import('./api/_lib/financeWb')
+      .then(m => m.syncWbPayouts())
+      .catch(e => console.warn('[finance-wb] проход не запущен:', (e as Error).message));
+  });
+  everyAligned(SLOTS.finWbRetry, () => {
+    if (mskHour() !== 8) return;
+    import('./api/_lib/financeWb')
+      .then(m => { const s = m.wbState(); if (s && !s.ok) return m.syncWbPayouts('повтор после неудачного утра'); })
+      .catch(e => console.warn('[finance-wb] повтор не запущен:', (e as Error).message));
   });
 
   // «Финансы» → YouGile (21.11.2026): расходы календаря за 3 дня до даты — задачи партнёру на доске «К работе»,

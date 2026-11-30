@@ -10,7 +10,9 @@
  * (понедельник недели + 23 дня; совпало на пяти выплатах подряд).
  *
  * Что делаем с календарём (строки cat «Выплата Ozon», ключ OZ#<дата выплаты>):
- *   • по каждой ЗАКРЫТОЙ неделе (воскресенье уже прошло) — строка на дату выплаты с суммой invoice_transfer:
+ *   • по каждой неделе — строка на дату выплаты с суммой invoice_transfer. С 30.11 и по НЕЗАКРЫТОЙ неделе: Ozon считает
+ *     сумму к перечислению заранее (12 086 572 ₽ за 23–29.11 стояли уже 23.11 и не изменились), в кабинете она видна сразу —
+ *     владелец видел выплату 16.12 раньше календаря. Пустую (0 ₽) неделю не берём;
  *     есть строка с ключом — правим сумму и подпись; есть строка Ozon без ключа или с прогнозом в пределах ±6 дней — берём её;
  *     нет — добавляем «Подтверждено»;
  *   • выплата пришла (есть payments в неделе даты выплаты) — подсказка в комментарии «отметьте Исполнено».
@@ -25,7 +27,7 @@ const WHO = 'Ozon API';
 const CAT = 'Выплата Ozon';
 
 export type OzWeek = { begin: string; end: string; invoice: number; paid: number };
-export type OzPayout = { date: string; begin: string; end: string; amount: number };
+export type OzPayout = { date: string; begin: string; end: string; amount: number; open: boolean };
 
 /** Понедельник недели, в которую попадает дата. */
 const mondayOf = (d: string) => { const n = dayNum(d); const wd = (new Date(n * 86_400_000).getUTCDay() + 6) % 7; return n - wd; };
@@ -41,14 +43,14 @@ export function parseWeeks(json: any): OzWeek[] {
     paid: -((d?.payments ?? []) as any[]).reduce((s, p) => s + (Number(p?.payment) || 0), 0),
   })).filter(w => /^\d{4}-\d{2}-\d{2}$/.test(w.begin) && /^\d{4}-\d{2}-\d{2}$/.test(w.end));
 }
-/** Закрытые недели → выплаты по датам (среда: понедельник недели + 23 дня). */
+/** Недели → выплаты по датам (среда: понедельник недели + 23 дня). open — неделя ещё идёт. */
 export function payoutsFrom(weeks: OzWeek[], today: string): OzPayout[] {
   const by = new Map<string, OzPayout>();
   for (const w of weeks) {
     const sunday = mondayOf(w.begin) + 6;
-    if (sunday >= dayNum(today)) continue;   // неделя ещё идёт — сумма не итоговая
     const date = dayStr(mondayOf(w.begin) + 23);
-    const p = by.get(date) ?? { date, begin: w.begin, end: w.end, amount: 0 };
+    const p = by.get(date) ?? { date, begin: w.begin, end: w.end, amount: 0, open: false };
+    if (sunday >= dayNum(today)) p.open = true;
     p.amount += w.invoice; if (w.begin < p.begin) p.begin = w.begin; if (w.end > p.end) p.end = w.end;
     by.set(date, p);
   }
@@ -82,7 +84,7 @@ export function applyPayouts(weeks: OzWeek[], today: string, now = new Date()): 
       .sort((a, b) => Math.abs(dayNum(a.date) - dayNum(p.date)) - Math.abs(dayNum(b.date) - dayNum(p.date)))[0];
     const descr = `Ozon Avto Vibe · реализация за ${ddmm(p.begin)}–${ddmm(p.end)}`;
     const paid = p.date <= today ? paidInWeekOf(weeks, p.date) : 0;
-    const base = `сумма из Ozon API (к перечислению, займ Ozon уже вычтен), сверено ${stamp}; дата — среда по графику Ozon`;
+    const base = `сумма из Ozon API (к перечислению, займ Ozon уже вычтен), сверено ${stamp}; дата — среда по графику Ozon${p.open ? '; неделя продаж ещё идёт — сумма может измениться' : ''}`;
     const hint = paid > 0 ? ` · по Ozon в эту неделю выплачено ${rub(paid)} — проверьте счёт и отметьте «Исполнено»` : '';
     if (!row) {
       const acc = ops.filter(o => o.account).sort((a, b) => b.date.localeCompare(a.date))[0]?.account ?? '';

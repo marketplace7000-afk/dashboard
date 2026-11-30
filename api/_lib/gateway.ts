@@ -52,6 +52,9 @@ const RULES: Rule[] = [
   { bucket: 'wb-content',        host: 'content-api.wildberries.ru',     intervalMs: 1_000 },
   { bucket: 'wb-common',         host: 'common-api.wildberries.ru',      intervalMs: 1_000 },
   { bucket: 'wb-prices',         host: 'discounts-prices-api.wildberries.ru', intervalMs: 600 },
+  // 30.11.2026: список еженедельных отчётов (выплаты WB в платёжный календарь) — лимит 1 запрос в минуту, своё ведро,
+  // чтобы не ждать за sales-reports/detailed (диспетчер API 30.11).
+  { bucket: 'wb-finance:list',   host: 'finance-api.wildberries.ru',     path: /^\/api\/finance\/v1\/sales-reports\/list/, intervalMs: 60_000 },
   { bucket: 'wb-finance',        host: 'finance-api.wildberries.ru',     intervalMs: 60_000 },
   { bucket: 'wb-marketplace',    host: 'marketplace-api.wildberries.ru', intervalMs: 300 },
   { bucket: 'wb-supplies',       host: 'supplies-api.wildberries.ru',    intervalMs: 1_000 },

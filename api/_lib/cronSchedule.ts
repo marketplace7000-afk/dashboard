@@ -49,6 +49,9 @@ export const SLOTS = {
   finOzon:        { periodMs: 60 * 60_000, offsetMs: 6 * 60_000 },
   /** Повтор выплат Ozon в 08:36, только если утренний запрос не прошёл. */
   finOzonRetry:   { periodMs: 60 * 60_000, offsetMs: 36 * 60_000 },
+  // 30.11: выплаты WB (sales-reports/list) — 08:06:30, 12:06:30, 18:06:30 МСК, повтор 08:36:30 (диспетчер API)
+  finWb:          { periodMs: 60 * 60_000, offsetMs: 6 * 60_000 + 30_000 },
+  finWbRetry:     { periodMs: 60 * 60_000, offsetMs: 36 * 60_000 + 30_000 },
   finYougile:     { periodMs: 60 * 60_000, offsetMs: 35 * 60_000 + 20_000 },
   /** «Закупки» → сезонность (21.11.2026, диспетчер API): сутки, 00:40:00 МСК = 21:40 UTC; внутри — «1-е или 16-е число / повтор после сбоя». */
   seasonWb:       { periodMs: 86_400_000, offsetMs: (21 * 60 + 40) * 60_000 },

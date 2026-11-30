@@ -6,14 +6,14 @@
  * Инвесторы (вклады по людям: новый вклад, выплата %, возврат, пролонгация) · Кредиты.
  * Все расчёты — на сервере и в shared/finance.ts; экран только показывает и отправляет правки.
  */
-import { Fragment, useCallback, useEffect, useMemo, useState, type ReactNode } from 'react';
+import { Fragment, useCallback, useEffect, useMemo, useState, type DragEvent, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
-import { CaretLeftIcon, CaretRightIcon, PlusIcon, PencilSimpleIcon, TrashIcon, CheckIcon, ArrowClockwiseIcon, XIcon, CaretDownIcon, CaretUpIcon } from '@phosphor-icons/react';
+import { CaretLeftIcon, CaretRightIcon, PlusIcon, PencilSimpleIcon, TrashIcon, CheckIcon, ArrowClockwiseIcon, XIcon, CaretDownIcon, CaretUpIcon, DotsSixVerticalIcon } from '@phosphor-icons/react';
 import { Area, AreaChart, CartesianGrid, ReferenceLine, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
 import '../finance.css';
 import { apiGet, apiPost, errText } from '../api/http';
 import {
-  OP_STATUSES, addMonths, dayNum, dayStr, isPurchaseOp, itemsLabel, shiftMonth,
+  OP_STATUSES, addMonths, dayNum, dayStr, isGuardedKey, isPurchaseOp, itemsLabel, shiftMonth,
   type DealCalc, type FinOp, type FinSummary, type LoanCalc, type MonthView, type OpItem, type OpStatus, type OpType,
 } from '../../shared/finance';
 
@@ -35,7 +35,7 @@ function formFromHash(): Partial<FinOp> | null {
 }
 
 type Meta = { settings: { balance: number; balanceDate: string; minBalance: number }; balanceAt?: string | null; today: string; categories: Array<{ name: string; type: OpType }>; accounts: string[]; people: string[]; parties: string[]; lastMonth: string };
-type Tab = 'summary' | 'calendar' | 'investors' | 'loans' | 'lists';
+type Tab = 'summary' | 'calendar' | 'tpl' | 'investors' | 'loans' | 'lists';
 
 const nf0 = new Intl.NumberFormat('ru-RU', { maximumFractionDigits: 0 });
 const rub = (v: number | null | undefined) => (v === null || v === undefined || !Number.isFinite(v) ? '–' : `${nf0.format(v)} ₽`);
@@ -61,7 +61,44 @@ function useLoad<T>(url: string | null) {
     try { const r = await apiGet<T>(url); setData(r.data); setErr(''); } catch (e) { setErr(errText(e)); } finally { setBusy(false); }
   }, [url]);
   useEffect(() => { void reload(); }, [reload]);
-  return { data, err, busy, reload };
+  return { data, err, busy, reload, setData };
+}
+
+/**
+ * Перетаскивание строк мышкой внутри одного дня / блока (30.11). Тянуть за «⠿» слева.
+ * group — день календаря или блок справочника: между ними строки не переезжают (для этого есть «Переместить»).
+ */
+function useRowDrag(onReorder: (group: string, ids: number[]) => void) {
+  const [drag, setDrag] = useState<{ id: number; group: string } | null>(null);
+  const [over, setOver] = useState<{ id: number; after: boolean } | null>(null);
+  const isAfter = (e: DragEvent<HTMLElement>) => { const r = e.currentTarget.getBoundingClientRect(); return e.clientY > r.top + r.height / 2; };
+  const grip = (id: number, group: string) => ({
+    draggable: true,
+    onDragStart: (e: DragEvent<HTMLElement>) => {
+      setDrag({ id, group }); e.dataTransfer.effectAllowed = 'move'; e.dataTransfer.setData('text/plain', String(id));
+      const row = e.currentTarget.closest('.fin-op'); if (row) e.dataTransfer.setDragImage(row, 24, 20);
+    },
+    onDragEnd: () => { setDrag(null); setOver(null); },
+  });
+  const row = (id: number, group: string, list: number[]) => ({
+    onDragOver: (e: DragEvent<HTMLElement>) => {
+      if (!drag || drag.group !== group) return;
+      e.preventDefault(); e.dataTransfer.dropEffect = 'move';
+      const after = isAfter(e); if (!over || over.id !== id || over.after !== after) setOver({ id, after });
+    },
+    onDrop: (e: DragEvent<HTMLElement>) => {
+      if (!drag || drag.group !== group) return;
+      e.preventDefault();
+      const after = isAfter(e), moving = drag.id;
+      setDrag(null); setOver(null);
+      if (moving === id) return;
+      const rest = list.filter(x => x !== moving); let i = rest.indexOf(id); if (i < 0) return; if (after) i++;
+      rest.splice(i, 0, moving);
+      if (rest.join() !== list.join()) onReorder(group, rest);
+    },
+  });
+  const cls = (id: number) => (drag?.id === id ? 'dragging' : over && drag && over.id === id && drag.id !== id ? (over.after ? 'drop-after' : 'drop-before') : '');
+  return { grip, row, cls };
 }
 
 export function Finance() {
@@ -85,13 +122,14 @@ export function Finance() {
   return (
     <div className="sa fin">
       <div className="fin-tabs" role="tablist">
-        {([['summary', 'Сводка'], ['calendar', 'Календарь'], ['investors', 'Инвесторы'], ['loans', 'Кредиты'], ['lists', 'Справочники']] as Array<[Tab, string]>).map(([k, l]) => (
+        {([['summary', 'Сводка'], ['calendar', 'Календарь'], ['tpl', 'Справочник дней'], ['investors', 'Инвесторы'], ['loans', 'Кредиты'], ['lists', 'Справочники']] as Array<[Tab, string]>).map(([k, l]) => (
           <button key={k} role="tab" aria-selected={tab === k} className={tab === k ? 'on' : ''} onClick={() => go(k)}>{l}</button>
         ))}
       </div>
       {meta.err && <div className="fin-alert">Не удалось загрузить раздел: {meta.err}</div>}
       {meta.data && tab === 'summary' && <SummaryTab onOpenMonth={openMonth} meta={meta.data} onMetaChange={meta.reload} />}
       {meta.data && tab === 'calendar' && <CalendarTab month={month} setMonth={setMonth} meta={meta.data} linkForm={linkForm} onLinkFormUsed={() => setLinkForm(null)} onMetaChange={meta.reload} />}
+      {meta.data && tab === 'tpl' && <TplTab meta={meta.data} onOpenMonth={openMonth} />}
       {meta.data && tab === 'investors' && <InvestorsTab meta={meta.data} onOpenMonth={openMonth} />}
       {meta.data && tab === 'loans' && <LoansTab meta={meta.data} onOpenMonth={openMonth} />}
       {meta.data && tab === 'lists' && <ListsTab onChange={meta.reload} />}
@@ -214,7 +252,13 @@ function SettingsForm({ meta, onClose, onSaved }: { meta: Meta; onClose: () => v
 // ═══ Календарь ═════════════════════════════════════════════════════════════
 type Filter = 'all' | 'in' | 'out' | 'open';
 function CalendarTab({ month, setMonth, meta, linkForm, onLinkFormUsed, onMetaChange }: { month: string; setMonth: (m: string) => void; meta: Meta; linkForm?: Partial<FinOp> | null; onLinkFormUsed?: () => void; onMetaChange?: () => void }) {
-  const { data, err, busy, reload } = useLoad<{ view: MonthView }>(`/api/finance/month?m=${month}`);
+  const { data, err, busy, reload, setData } = useLoad<{ view: MonthView }>(`/api/finance/month?m=${month}`);
+  // 30.11: порядок строк внутри дня — перетащить мышкой за «⠿»
+  const dnd = useRowDrag((date, ids) => {
+    setData(cur => cur && { ...cur, view: { ...cur.view, days: cur.view.days.map(d => d.date !== date ? d : { ...d, ops: ids.map(id => d.ops.find(o => o.id === id)!).filter(Boolean) }) } });
+    apiPost('/api/finance/op/order', { date, ids }).then(() => void reload()).catch(e => { setToast('Порядок не сохранился: ' + errText(e)); void reload(); });
+  });
+  const [toTpl, setToTpl] = useState(false);
   const [form, setForm] = useState<Partial<FinOp> | null>(null);
   useEffect(() => { if (linkForm) { setForm({ date: meta.today, ...linkForm }); onLinkFormUsed?.(); } }, [linkForm]);
   // выбранные строки (21.11): копировать / переместить в другой день
@@ -232,10 +276,11 @@ function CalendarTab({ month, setMonth, meta, linkForm, onLinkFormUsed, onMetaCh
   const deleteSel = async (chosen: FinOp[]) => {
     if (!sel.size) return;
     const sum = chosen.reduce((s, o) => s + o.plan, 0);
-    const graph = chosen.filter(o => o.key).length;
-    const days = [...new Set(chosen.map(o => ddmm(o.date)))].join(', ');
-    if (!window.confirm(`Удалить ${sel.size} ${sel.size === 1 ? 'строку' : 'строк(и)'}${days ? ` (${days})` : ''} на ${rub(sum)}?`
-      + (graph ? `\n\n${graph} из них поставлены по графику кредита или вклада — удалятся и из графика.` : '') + '\n\nВернуть их будет нельзя.')) return;
+    const back = chosen.filter(o => isGuardedKey(o.key) && o.date >= meta.today && o.status !== 'Исполнено').length;
+    const days = [...new Set(chosen.map(o => ddmm(o.date)))];
+    if (!window.confirm(`Удалить ${sel.size} ${sel.size === 1 ? 'строку' : 'строк(и)'}${days.length ? ` (${days.length > 8 ? `${days.length} дней` : days.join(', ')})` : ''} на ${rub(sum)}?`
+      + (back ? `\n\n${back} из них — платежи по графику (Альт1, Ко-Фи, займ Ozon, инвесторы) и выплаты WB/Ozon. Агент вернёт их при ближайшей сверке (08:06, 12:06 или 18:06), чтобы они не потерялись. Убрать такой платёж насовсем — статус «Отменено».` : '')
+      + (sel.size - back > 0 ? '\n\nОстальные строки вернуть будет нельзя.' : ''))) return;
     setCopyBusy(true);
     try {
       const r = await apiPost<{ deleted: number }>('/api/finance/op/delete', { ids: [...sel] });
@@ -337,6 +382,15 @@ function CalendarTab({ month, setMonth, meta, linkForm, onLinkFormUsed, onMetaCh
         </div>
         <input className="input fin-search" placeholder="Поиск: статья, контрагент, комментарий" value={q} onChange={e => setQ(e.target.value)} />
         <label className="fin-check"><input type="checkbox" checked={showEmpty} onChange={e => setShowEmpty(e.target.checked)} /> Пустые дни</label>
+        {v && (() => {
+          // 30.11: выбрать все строки месяца (с учётом фильтра и поиска) — чтобы удалить или перенести одним махом
+          const visible = v.days.flatMap(d => d.ops.filter(match)).map(o => o.id);
+          const all = visible.length > 0 && visible.every(id => sel.has(id));
+          return visible.length > 0 && (
+            <button className="btn" onClick={() => toggle(visible, !all)} title="Выбрать все строки, которые сейчас видны на листе">
+              {all ? <><XIcon /> Снять выбор</> : <><CheckIcon /> Выбрать все ({visible.length})</>}
+            </button>);
+        })()}
       </div>
 
       {v && <div className="fin-days">
@@ -365,8 +419,9 @@ function CalendarTab({ month, setMonth, meta, linkForm, onLinkFormUsed, onMetaCh
                 <button className="btn btn-sm fin-add" aria-label="Добавить операцию в этот день" onClick={() => setForm({ date: d.date, type: 'out', status: 'План' })}><PlusIcon /></button>
               </header>
               {ops.map(o => (
-                <div key={o.id} className={`fin-op ${o.type} st-${STATUS_CLASS[o.status]} ${sel.has(o.id) ? 'sel' : ''}`}>
+                <div key={o.id} className={`fin-op ${o.type} st-${STATUS_CLASS[o.status]} ${sel.has(o.id) ? 'sel' : ''} ${dnd.cls(o.id)}`} {...dnd.row(o.id, d.date, d.ops.map(x => x.id))}>
                   <span className="fin-mark">
+                    {d.ops.length > 1 ? <span className="fin-grip" title="Потяните мышкой вверх или вниз, чтобы поменять порядок в дне" {...dnd.grip(o.id, d.date)}><DotsSixVerticalIcon /></span> : <span className="fin-grip off" />}
                     <input type="checkbox" checked={sel.has(o.id)} onChange={e => toggle([o.id], e.target.checked)} aria-label={`Выбрать «${o.cat || o.descr}»`} />
                     <span className={`fin-dot ${o.type}`} aria-hidden />
                   </span>
@@ -421,17 +476,19 @@ function CalendarTab({ month, setMonth, meta, linkForm, onLinkFormUsed, onMetaCh
             <input className="input" type="date" value={toDate} onChange={e => setToDate(e.target.value)} aria-label="Дата, куда копировать или переносить" />
             <button className="btn btn-primary" disabled={copyBusy || !toDate} onClick={() => void copySel('copy', { to: toDate })}>Копировать</button>
             <button className="btn" disabled={copyBusy || !toDate} onClick={() => void copySel('move', { to: toDate })} title="Перенести выбранные строки на эту дату (статус не меняется)">Переместить</button>
+            <button className="btn" disabled={copyBusy} onClick={() => setToTpl(true)} title="Сохранить выбранные строки блоком в «Справочник дней»">В справочник</button>
             <button className="btn" onClick={() => setSel(new Set())} aria-label="Снять выбор"><XIcon /></button>
           </div>
         );
       })()}
+      {toTpl && <ToTplForm ids={[...sel]} onClose={() => setToTpl(false)} onSaved={(m) => { setToTpl(false); setToast(m); setSel(new Set()); }} />}
       {form && <OpForm op={form} meta={meta} onClose={() => setForm(null)} onSaved={(m) => { setForm(null); setToast(m); void reload(); }} />}
       {toast && <div className="fin-toast">{toast}</div>}
     </div>
   );
 }
 
-function OpForm({ op, meta, onClose, onSaved }: { op: Partial<FinOp>; meta: Meta; onClose: () => void; onSaved: (msg: string) => void }) {
+function OpForm({ op, meta, onClose, onSaved, tplBlock }: { op: Partial<FinOp>; meta: Meta; onClose: () => void; onSaved: (msg: string) => void; tplBlock?: number }) {
   const [f, setF] = useState({
     date: op.date ?? meta.today, type: (op.type ?? 'out') as OpType, cat: op.cat ?? '', descr: op.descr ?? '', plan: op.plan !== undefined ? String(op.plan) : '',
     fact: op.fact !== null && op.fact !== undefined ? String(op.fact) : '', status: (op.status ?? 'План') as OpStatus, account: op.account ?? '', resp: op.resp ?? '', comment: op.comment ?? '',
@@ -439,7 +496,7 @@ function OpForm({ op, meta, onClose, onSaved }: { op: Partial<FinOp>; meta: Meta
   const [err, setErr] = useState(''); const [busy, setBusy] = useState(false);
   // товары закупки (21.11): артикул + штук; сумма от них не считается
   const [items, setItems] = useState<Array<{ article: string; name: string; qty: string }>>(() => (op.items ?? []).map(i => ({ article: i.article, name: i.name, qty: String(i.qty) })));
-  const showItems = isPurchaseOp(f) || items.some(i => i.article.trim());
+  const showItems = !tplBlock && (isPurchaseOp(f) || items.some(i => i.article.trim()));
   useEffect(() => { if (showItems && !items.length) setItems([{ article: '', name: '', qty: '' }]); }, [showItems]);
   const cat = useLoad<{ items: Array<{ article: string; name: string }>; error?: string }>(showItems ? '/api/finance/catalog' : null);
   const known = useMemo(() => new Map((cat.data?.items ?? []).map(i => [i.article.toUpperCase(), i])), [cat.data]);
@@ -453,19 +510,26 @@ function OpForm({ op, meta, onClose, onSaved }: { op: Partial<FinOp>; meta: Meta
     if (bad) { setErr(`Укажите, сколько штук «${bad.article}»`); return; }
     const outItems: OpItem[] = filled.map(i => ({ article: i.article.trim(), name: i.name.trim() || known.get(i.article.trim().toUpperCase())?.name || '', qty: Math.round(num(i.qty)) }));
     setBusy(true);
+    if (tplBlock) {   // строка справочника дней: без даты, статуса и факта
+      try {
+        await apiPost('/api/finance/tpl/op', { id: op.id, blockId: tplBlock, type: f.type, cat: f.cat, descr: f.descr, plan: num(f.plan), account: f.account, resp: f.resp, comment: f.comment });
+        onSaved(op.id ? 'Строка справочника сохранена' : 'Добавлено в блок');
+      } catch (e) { setErr(errText(e)); } finally { setBusy(false); }
+      return;
+    }
     try {
       await apiPost('/api/finance/op', { op: { ...op, ...f, plan: num(f.plan), fact: f.fact.trim() ? num(f.fact) : null, items: outItems } });
       onSaved(op.id ? 'Строка сохранена' : `Добавлено на ${ddmm(f.date)}`);
     } catch (e) { setErr(errText(e)); } finally { setBusy(false); }
   };
   return (
-    <Modal title={op.id ? 'Изменить операцию' : 'Новая операция'} onClose={onClose}>
+    <Modal title={tplBlock ? (op.id ? 'Строка справочника' : 'Новая строка справочника') : op.id ? 'Изменить операцию' : 'Новая операция'} onClose={onClose}>
       <div className="fin-seg wide">
         <button className={f.type === 'in' ? 'on in' : ''} onClick={() => setF({ ...f, type: 'in' })}>Приход</button>
         <button className={f.type === 'out' ? 'on out' : ''} onClick={() => setF({ ...f, type: 'out' })}>Расход</button>
       </div>
       <div className="fin-grid2">
-        <Field label="Дата"><input className="input" type="date" value={f.date} onChange={e => setF({ ...f, date: e.target.value })} /></Field>
+        {!tplBlock && <Field label="Дата"><input className="input" type="date" value={f.date} onChange={e => setF({ ...f, date: e.target.value })} /></Field>}
         <Field label="Статья">
           <input className="input" list="fin-cats" value={f.cat} placeholder="выберите или впишите" onChange={e => setF({ ...f, cat: e.target.value })} />
           <datalist id="fin-cats">{cats.map(c => <option key={c.name} value={c.name} />)}</datalist>
@@ -475,12 +539,12 @@ function OpForm({ op, meta, onClose, onSaved }: { op: Partial<FinOp>; meta: Meta
           <datalist id="fin-parties">{meta.parties.map(p => <option key={p} value={p} />)}</datalist>
         </Field>
         <Field label="Сумма, ₽"><input className="input" inputMode="decimal" value={f.plan} onChange={e => setF({ ...f, plan: e.target.value })} autoFocus={!op.id} /></Field>
-        <Field label="Статус">
+        {!tplBlock && <Field label="Статус">
           <select className="input" value={f.status} onChange={e => setF({ ...f, status: e.target.value as OpStatus, fact: e.target.value === 'Исполнено' && !f.fact ? f.plan : f.fact })}>
             {OP_STATUSES.map(s => <option key={s}>{s}</option>)}
           </select>
-        </Field>
-        {f.status === 'Исполнено' && <Field label="Сумма по факту, ₽"><input className="input" inputMode="decimal" value={f.fact} onChange={e => setF({ ...f, fact: e.target.value })} /></Field>}
+        </Field>}
+        {!tplBlock && f.status === 'Исполнено' && <Field label="Сумма по факту, ₽"><input className="input" inputMode="decimal" value={f.fact} onChange={e => setF({ ...f, fact: e.target.value })} /></Field>}
         <Field label="Счёт">
           <input className="input" list="fin-acc" value={f.account} onChange={e => setF({ ...f, account: e.target.value })} />
           <datalist id="fin-acc">{meta.accounts.map(a => <option key={a} value={a} />)}</datalist>
@@ -872,6 +936,187 @@ function ListsTab({ onChange }: { onChange: () => void }) {
 }
 
 /** Кто отвечает за операцию — выбор в форме (19.11, просьба владельца). Старое значение не из списка сохраняется. */
+// ═══ Справочник дней (30.11) ═══════════════════════════════════════════════
+// Блоки частых операций, которые владелец с партнёром собирают сами («День 1», «Аренда и зарплаты»…).
+// Выглядят как дни календаря; блок целиком или отдельные строки копируются на выбранную дату (статус «План»).
+type TplOp = { id: number; blockId: number; pos: number; type: OpType; cat: string; descr: string; plan: number; account: string; resp: string; comment: string };
+type TplBlock = { id: number; name: string; pos: number; ops: TplOp[] };
+
+function TplTab({ meta, onOpenMonth }: { meta: Meta; onOpenMonth: (m: string) => void }) {
+  const { data, err, busy, reload, setData } = useLoad<{ blocks: TplBlock[] }>('/api/finance/tpl');
+  const [toast, setToast] = useState('');
+  useEffect(() => { if (!toast) return; const t = setTimeout(() => setToast(''), 4500); return () => clearTimeout(t); }, [toast]);
+  const [form, setForm] = useState<{ blockId: number; op: Partial<FinOp> } | null>(null);
+  const [nameDlg, setNameDlg] = useState<{ id?: number; name: string } | null>(null);
+  const [sel, setSel] = useState<Set<number>>(new Set());
+  const [dates, setDates] = useState<Record<number, string>>({});
+  const [selDate, setSelDate] = useState('');
+  const [done, setDone] = useState<string | null>(null);   // дата, куда только что скопировали — кнопка «Открыть»
+  const [work, setWork] = useState(false);
+  const toggle = (ids: number[], on: boolean) => setSel(s => { const n = new Set(s); for (const id of ids) { if (on) n.add(id); else n.delete(id); } return n; });
+  const take = (blocks: TplBlock[]) => setData({ blocks });
+  const dnd = useRowDrag((group, ids) => {
+    const blockId = Number(group);
+    setData(cur => cur && { blocks: cur.blocks.map(b => b.id !== blockId ? b : { ...b, ops: ids.map(id => b.ops.find(o => o.id === id)!).filter(Boolean) }) });
+    apiPost<{ blocks: TplBlock[] }>('/api/finance/tpl/order', { blockId, ids }).then(r => take(r.data.blocks)).catch(e => { setToast('Порядок не сохранился: ' + errText(e)); void reload(); });
+  });
+  const apply = async (body: { blockIds?: number[]; ids?: number[] }, to: string, label: string) => {
+    if (!to) { setToast('Выберите день, куда копировать'); return; }
+    setWork(true);
+    try {
+      const r = await apiPost<{ ops: FinOp[] }>('/api/finance/tpl/apply', { ...body, to });
+      setToast(`${label}: ${r.data.ops.length} ${r.data.ops.length === 1 ? 'строка' : 'строк(и)'} → ${ddmmyy(to)}, статус «План»`); setDone(to);
+    } catch (e) { setToast('Не скопировалось: ' + errText(e)); } finally { setWork(false); }
+  };
+  const delBlock = async (b: TplBlock) => {
+    if (!window.confirm(`Удалить блок «${b.name}»${b.ops.length ? ` и ${b.ops.length} строк(и) в нём` : ''}? В календаре ничего не изменится.`)) return;
+    try { take((await apiPost<{ blocks: TplBlock[] }>('/api/finance/tpl/block', { id: b.id, delete: true })).data.blocks); } catch (e) { setToast('Не удалился: ' + errText(e)); }
+  };
+  const delOps = async (ids: number[]) => {
+    if (!ids.length || !window.confirm(`Удалить из справочника ${ids.length} ${ids.length === 1 ? 'строку' : 'строк(и)'}? В календаре ничего не изменится.`)) return;
+    try { take((await apiPost<{ blocks: TplBlock[] }>('/api/finance/tpl/op', { ids, delete: true })).data.blocks); setSel(new Set()); } catch (e) { setToast('Не удалилось: ' + errText(e)); }
+  };
+  if (err) return <div className="fin-alert">Справочник не загрузился: {err}</div>;
+  if (!data) return <div className="card muted">Загружаю справочник…</div>;
+  const blocks = data.blocks;
+  const allOps = blocks.flatMap(b => b.ops);
+  return (
+    <div className="fin-col">
+      <div className="fin-bar">
+        <h2 className="fin-tpl-h">Справочник дней</h2>
+        <span className="fin-spacer" />
+        <button className="btn" onClick={() => void reload()} disabled={busy} title="Обновить"><ArrowClockwiseIcon /></button>
+        <button className="btn btn-primary" onClick={() => setNameDlg({ name: `День ${blocks.length + 1}` })}><PlusIcon /> Блок</button>
+      </div>
+      <div className="muted fin-note">
+        Соберите сюда частые операции блоками: «День 1», «Аренда и зарплаты» и т. п. Потом выберите дату у блока и нажмите «В календарь» — строки встанут
+        в этот день со статусом «План». Строки можно отметить галочками и скопировать только их. Блок из готовых строк календаря: выберите их в календаре → «В справочник».
+      </div>
+      {!blocks.length && <div className="card muted">Пока нет ни одного блока. Нажмите «Блок», чтобы создать первый.</div>}
+      <div className="fin-days">
+        {blocks.map(b => {
+          const inn = b.ops.filter(o => o.type === 'in').reduce((s, o) => s + o.plan, 0), out = b.ops.filter(o => o.type === 'out').reduce((s, o) => s + o.plan, 0);
+          const all = b.ops.length > 0 && b.ops.every(o => sel.has(o.id));
+          return (
+            <section key={b.id} className="fin-day fin-tpl">
+              <header>
+                <div className="fin-date">
+                  {b.ops.length > 0 && <label className="fin-day-all" title="Выбрать все строки блока">
+                    <input type="checkbox" checked={all} onChange={e => toggle(b.ops.map(o => o.id), e.target.checked)} aria-label={`Выбрать все строки блока «${b.name}»`} />
+                  </label>}
+                  <b className="fin-tpl-name">{b.name}</b>
+                  <button className="fin-link" onClick={() => setNameDlg({ id: b.id, name: b.name })} aria-label="Переименовать блок"><PencilSimpleIcon /></button>
+                </div>
+                <div className="fin-daysum">
+                  {inn > 0 && <span className="in">+{rub(inn)}</span>}
+                  {out > 0 && <span>−{rub(out)}</span>}
+                </div>
+                <div className="fin-tpl-go">
+                  <input className="input" type="date" value={dates[b.id] ?? ''} onChange={e => setDates({ ...dates, [b.id]: e.target.value })} aria-label={`Дата, куда копировать блок «${b.name}»`} />
+                  <button className="btn btn-primary btn-sm" disabled={work || !b.ops.length || !dates[b.id]} onClick={() => void apply({ blockIds: [b.id] }, dates[b.id], `Блок «${b.name}»`)}>В календарь</button>
+                  <button className="btn btn-sm" aria-label="Удалить блок" title="Удалить блок" onClick={() => void delBlock(b)}><TrashIcon /></button>
+                </div>
+                <button className="btn btn-sm fin-add" aria-label="Добавить строку в блок" onClick={() => setForm({ blockId: b.id, op: { type: 'out' } })}><PlusIcon /></button>
+              </header>
+              {b.ops.map(o => {
+                const rest = [o.cat ? o.descr : '', o.account, o.resp, o.comment].filter(Boolean);
+                const asOp: Partial<FinOp> = { id: o.id, type: o.type, cat: o.cat, descr: o.descr, plan: o.plan, account: o.account, resp: o.resp, comment: o.comment };
+                return (
+                  <div key={o.id} className={`fin-op ${o.type} ${sel.has(o.id) ? 'sel' : ''} ${dnd.cls(o.id)}`} {...dnd.row(o.id, String(b.id), b.ops.map(x => x.id))}>
+                    <span className="fin-mark">
+                      {b.ops.length > 1 ? <span className="fin-grip" title="Потяните мышкой вверх или вниз, чтобы поменять порядок" {...dnd.grip(o.id, String(b.id))}><DotsSixVerticalIcon /></span> : <span className="fin-grip off" />}
+                      <input type="checkbox" checked={sel.has(o.id)} onChange={e => toggle([o.id], e.target.checked)} aria-label={`Выбрать «${o.cat || o.descr}»`} />
+                      <span className={`fin-dot ${o.type}`} aria-hidden />
+                    </span>
+                    <div className="fin-what" onClick={() => setForm({ blockId: b.id, op: asOp })} role="button" tabIndex={0} onKeyDown={e => { if (e.key === 'Enter') setForm({ blockId: b.id, op: asOp }); }}
+                      title={[o.cat || o.descr, ...rest].join('\n')}>
+                      <b>{o.cat || o.descr}</b>{rest.length ? <span className="fin-rest"> · {rest.join(' · ')}</span> : null}
+                    </div>
+                    <div className={`fin-sum ${o.type}`}>{`${o.plan ? (o.type === 'in' ? '+' : '−') : ''}${rub(o.plan)}`}</div>
+                    <div className="fin-st" />
+                    <div className="fin-tools">
+                      <button className="btn btn-sm" aria-label="Изменить" onClick={() => setForm({ blockId: b.id, op: asOp })}><PencilSimpleIcon /></button>
+                      <button className="btn btn-sm" aria-label="Удалить" onClick={() => void delOps([o.id])}><TrashIcon /></button>
+                    </div>
+                  </div>
+                );
+              })}
+              {!b.ops.length && <div className="fin-empty muted">Пусто — добавьте строку кнопкой «+»</div>}
+            </section>
+          );
+        })}
+      </div>
+      {sel.size > 0 && (() => {
+        const chosen = allOps.filter(o => sel.has(o.id));
+        const sum = chosen.reduce((s, o) => s + (o.type === 'out' ? -o.plan : o.plan), 0);
+        return (
+          <div className="fin-selbar" role="region" aria-label="Выбранные строки справочника">
+            <span>Выбрано <b>{chosen.length}</b> · {sum < 0 ? '−' : '+'}{rub(Math.abs(sum))}</span>
+            <button className="btn fin-del" onClick={() => void delOps(chosen.map(o => o.id))}><TrashIcon /> Удалить</button>
+            <span className="fin-spacer" />
+            <input className="input" type="date" value={selDate} onChange={e => setSelDate(e.target.value)} aria-label="Дата, куда копировать выбранные строки" />
+            <button className="btn btn-primary" disabled={work || !selDate} onClick={() => void apply({ ids: chosen.map(o => o.id) }, selDate, 'Скопировано').then(() => setSel(new Set()))}>В календарь</button>
+            <button className="btn" onClick={() => setSel(new Set())} aria-label="Снять выбор"><XIcon /></button>
+          </div>
+        );
+      })()}
+      {done && <div className="fin-ok fin-tpl-done">Скопировано на {ddmmyy(done)}. <button className="btn btn-sm" onClick={() => onOpenMonth(done.slice(0, 7))}>Открыть календарь</button> <button className="fin-link" onClick={() => setDone(null)}>скрыть</button></div>}
+      {form && <OpForm op={form.op} meta={meta} tplBlock={form.blockId} onClose={() => setForm(null)} onSaved={(m) => { setForm(null); setToast(m); void reload(); }} />}
+      {nameDlg && <BlockNameForm init={nameDlg} onClose={() => setNameDlg(null)} onSaved={(bl) => { setNameDlg(null); take(bl); }} />}
+      {toast && <div className="fin-toast">{toast}</div>}
+    </div>
+  );
+}
+
+function BlockNameForm({ init, onClose, onSaved }: { init: { id?: number; name: string }; onClose: () => void; onSaved: (b: TplBlock[]) => void }) {
+  const [name, setName] = useState(init.name); const [err, setErr] = useState(''); const [busy, setBusy] = useState(false);
+  const save = async () => {
+    setBusy(true);
+    try { onSaved((await apiPost<{ blocks: TplBlock[] }>('/api/finance/tpl/block', { id: init.id, name })).data.blocks); } catch (e) { setErr(errText(e)); } finally { setBusy(false); }
+  };
+  return (
+    <Modal title={init.id ? 'Переименовать блок' : 'Новый блок'} onClose={onClose}>
+      <Field label="Название блока" wide><input className="input" value={name} autoFocus onChange={e => setName(e.target.value)} onKeyDown={e => { if (e.key === 'Enter') void save(); }} /></Field>
+      {err && <div className="fin-alert">{err}</div>}
+      <div className="fin-actions"><button className="btn" onClick={onClose}>Отмена</button><button className="btn btn-primary" disabled={busy || !name.trim()} onClick={() => void save()}><CheckIcon /> Сохранить</button></div>
+    </Modal>
+  );
+}
+
+/** Календарь → справочник: выбранные строки встают в конец блока (дата, статус и факт не переносятся). */
+function ToTplForm({ ids, onClose, onSaved }: { ids: number[]; onClose: () => void; onSaved: (msg: string) => void }) {
+  const { data, err: loadErr } = useLoad<{ blocks: TplBlock[] }>('/api/finance/tpl');
+  const [blockId, setBlockId] = useState(0); const [name, setName] = useState('');
+  const [err, setErr] = useState(''); const [busy, setBusy] = useState(false);
+  useEffect(() => { if (data && !name) setName(`День ${data.blocks.length + 1}`); }, [data]);
+  const save = async () => {
+    setBusy(true);
+    try {
+      const r = await apiPost<{ blocks: TplBlock[] }>('/api/finance/tpl/from', { ids, blockId: blockId || undefined, newName: blockId ? undefined : name });
+      const b = blockId ? r.data.blocks.find(x => x.id === blockId) : r.data.blocks[r.data.blocks.length - 1];
+      onSaved(`В справочник «${b?.name ?? name}»: ${ids.length} ${ids.length === 1 ? 'строка' : 'строк(и)'}`);
+    } catch (e) { setErr(errText(e)); } finally { setBusy(false); }
+  };
+  return (
+    <Modal title={`В справочник дней: ${ids.length} ${ids.length === 1 ? 'строка' : 'строк(и)'}`} onClose={onClose}>
+      <p className="muted">Строки встанут в конец блока без даты и статуса. Календарь не меняется.</p>
+      {loadErr && <div className="fin-alert">Справочник не загрузился: {loadErr}</div>}
+      <div className="fin-grid2">
+        <Field label="Блок">
+          <select className="input" value={blockId} onChange={e => setBlockId(Number(e.target.value))}>
+            <option value={0}>+ новый блок</option>
+            {(data?.blocks ?? []).map(b => <option key={b.id} value={b.id}>{b.name} ({b.ops.length})</option>)}
+          </select>
+        </Field>
+        {!blockId && <Field label="Название нового блока"><input className="input" value={name} onChange={e => setName(e.target.value)} /></Field>}
+      </div>
+      {err && <div className="fin-alert">{err}</div>}
+      <div className="fin-actions"><button className="btn" onClick={onClose}>Отмена</button><button className="btn btn-primary" disabled={busy || (!blockId && !name.trim())} onClick={() => void save()}><CheckIcon /> Сохранить</button></div>
+    </Modal>
+  );
+}
+
+
 const RESP_PEOPLE = ['Александр', 'Дмитрий', 'Бухгалтер'];
 
 // ═══ мелочи ════════════════════════════════════════════════════════════════

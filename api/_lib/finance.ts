@@ -24,7 +24,7 @@ import { mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import {
   OP_STATUSES, dealCalc, investorSchedule, isDate, loanCalc, loanSchedule, monthView, mskToday, summary,
-  addMonths, dayNum, dayStr,
+  addMonths, dayNum, dayStr, dayOrder, isGuardedKey,
   type DealCalc, type FinOp, type FinSettings, type InvestorDeal, type InvestorMove, type Loan, type MoveKind, type NewOp, type OpItem, type OpStatus,
 } from '../../shared/finance';
 
@@ -62,7 +62,16 @@ export function finDb(): any {
     -- товары строки закупки (21.11): артикул и штуки; столбцов календаря не добавляем
     CREATE TABLE IF NOT EXISTS fin_op_item (op_id INTEGER NOT NULL, pos INTEGER NOT NULL, article TEXT NOT NULL, name TEXT NOT NULL DEFAULT '', qty INTEGER NOT NULL,
       PRIMARY KEY (op_id, pos));
+    -- 30.11: справочник дней — блоки частых операций, из которых строки копируются в календарь
+    CREATE TABLE IF NOT EXISTS fin_tpl_block (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, pos REAL NOT NULL DEFAULT 0);
+    CREATE TABLE IF NOT EXISTS fin_tpl_op (id INTEGER PRIMARY KEY AUTOINCREMENT, block_id INTEGER NOT NULL, pos REAL NOT NULL DEFAULT 0, type TEXT NOT NULL,
+      cat TEXT NOT NULL DEFAULT '', descr TEXT NOT NULL DEFAULT '', plan REAL NOT NULL DEFAULT 0, account TEXT NOT NULL DEFAULT '', resp TEXT NOT NULL DEFAULT '',
+      comment TEXT NOT NULL DEFAULT '');
+    -- 30.11: удалённые будущие строки по графику (кредиты, вклады, выплаты площадок) — сверка возвращает их в календарь
+    CREATE TABLE IF NOT EXISTS fin_restore (key TEXT PRIMARY KEY, op TEXT NOT NULL, deleted_at TEXT NOT NULL, deleted_by TEXT NOT NULL);
   `);
+  // 30.11: порядок строк внутри дня (перетаскивание мышкой)
+  if (!(db.prepare('PRAGMA table_info(fin_op)').all() as Array<{ name: string }>).some(c => c.name === 'pos')) db.exec('ALTER TABLE fin_op ADD COLUMN pos REAL');
   return db;
 }
 /** Только для проверок. */
@@ -84,7 +93,7 @@ const loanParams = (l: Loan) => ({ id: l.id, lender: l.lender, contract: l.contr
 
 // ─── чтение ────────────────────────────────────────────────────────────────
 const rowOp = (r: any): FinOp => ({ id: r.id, date: r.date, type: r.type, cat: r.cat, descr: r.descr, plan: r.plan, fact: r.fact, status: r.status, account: r.account,
-  source: r.source, resp: r.resp, comment: r.comment, key: r.key, updatedAt: r.updated_at, updatedBy: r.updated_by });
+  source: r.source, resp: r.resp, comment: r.comment, key: r.key, updatedAt: r.updated_at, updatedBy: r.updated_by, pos: r.pos ?? null });
 function itemsByOp(opId?: number): Map<number, OpItem[]> {
   const rows = (opId === undefined ? finDb().prepare('SELECT * FROM fin_op_item ORDER BY op_id, pos').all()
     : finDb().prepare('SELECT * FROM fin_op_item WHERE op_id = ? ORDER BY pos').all(opId)) as Array<{ op_id: number; article: string; name: string; qty: number }>;
@@ -229,7 +238,12 @@ export function saveOp(body: any, who: string): FinOp {
 export function deleteOp(id: number, who: string): void {
   const old = finDb().prepare('SELECT * FROM fin_op WHERE id = ?').get(id); if (!old) return;
   const was = oneOp(id);
-  tx(() => { finDb().prepare('DELETE FROM fin_op_item WHERE op_id = ?').run(id); finDb().prepare('DELETE FROM fin_op WHERE id = ?').run(id); });
+  tx(() => {
+    finDb().prepare('DELETE FROM fin_op_item WHERE op_id = ?').run(id); finDb().prepare('DELETE FROM fin_op WHERE id = ?').run(id);
+    // будущая строка по графику — запомнить: сверка (08:06 / 12:06 / 18:06) вернёт её, чтобы платёж не потерялся
+    if (isGuardedKey(was.key) && was.date >= mskToday() && was.status !== 'Исполнено')
+      finDb().prepare('INSERT OR REPLACE INTO fin_restore (key, op, deleted_at, deleted_by) VALUES (?, ?, ?, ?)').run(was.key, JSON.stringify(was), now(), who);
+  });
   log(who, 'op.delete', was);
 }
 
@@ -256,8 +270,11 @@ export function copyOps(body: any, who: string): { ops: FinOp[]; dates: string[]
         finDb().prepare('UPDATE fin_op SET date = ?, updated_at = ?, updated_by = ? WHERE id = ?').run(date, now(), who, id);
         out.push(oneOp(id));
       } else {
+        // день уже упорядочен мышкой — копия встаёт в конец
+        const pos = finDb().prepare('SELECT 1 FROM fin_op WHERE date = ? AND pos IS NOT NULL').get(date) ? nextPos(date) : null;
         const r = finDb().prepare(INS).run(params({ ...s, date, status: 'План', fact: null, key: null, source: who }, who));
         if (s.items?.length) writeItems(Number(r.lastInsertRowid), s.items);
+        if (pos !== null) finDb().prepare('UPDATE fin_op SET pos = ? WHERE id = ?').run(pos, r.lastInsertRowid);
         out.push(oneOp(r.lastInsertRowid));
       }
     }
@@ -294,6 +311,157 @@ async function catalog(): Promise<{ items: Array<{ article: string; name: string
   return { items: [...seen.entries()].map(([article, name]) => ({ article, name })).sort((a, b) => a.article.localeCompare(b.article)), error };
 }
 function insertOps(list: NewOp[], who: string) { const st = finDb().prepare(INS); for (const o of list) st.run(params(o, who)); }
+
+// ─── порядок внутри дня, возврат строк по графику (30.11) ─────────────────
+/** Новый порядок строк дня (перетащили мышкой): ids — строки дня сверху вниз. */
+export function orderDay(body: any, who: string): { ops: FinOp[] } {
+  const date = String(body?.date ?? ''); if (!isDate(date)) throw new Error('укажите дату');
+  const ids = (Array.isArray(body?.ids) ? body.ids : []).map(Number).filter((n: number) => n > 0);
+  const day = allOps().filter(o => o.date === date).sort(dayOrder);
+  const dayIds = new Set(day.map(o => o.id));
+  // строки дня, которых нет в списке (добавил кто-то другой), — в конец, в прежнем порядке
+  const order = [...ids.filter((id: number) => dayIds.has(id)), ...day.map(o => o.id).filter(id => !ids.includes(id))];
+  tx(() => { const st = finDb().prepare('UPDATE fin_op SET pos = ? WHERE id = ?'); order.forEach((id, i) => st.run(i + 1, id)); });
+  log(who, 'op.order', { date, ids: order });
+  return { ops: allOps().filter(o => o.date === date).sort(dayOrder) };
+}
+/** Позиция в конце дня (для копий и строк из справочника). Строкам дня без позиции раздаёт её в нынешнем порядке, чтобы новая встала последней. */
+const nextPos = (date: string): number => {
+  const day = finDb().prepare('SELECT id, type, pos FROM fin_op WHERE date = ?').all(date) as Array<{ id: number; type: 'in' | 'out'; pos: number | null }>;
+  if (day.some(o => o.pos === null)) {
+    const st = finDb().prepare('UPDATE fin_op SET pos = ? WHERE id = ?');
+    [...day].sort(dayOrder).forEach((o, i) => { o.pos = i + 1; st.run(i + 1, o.id); });
+  }
+  return day.reduce((m, o) => Math.max(m, o.pos ?? 0), 0) + 1;
+};
+/**
+ * Вернуть удалённые будущие строки по графику (30.11, решение владельца: «если удалим платежи Ко-Фи, Альт1 и выводы — чтобы не потерялись»).
+ * Удалённая человеком строка с ключом K-/INV-/OZ#/WB# и датой не раньше сегодня встаёт обратно, если такого ключа в календаре нет.
+ * Убрать платёж насовсем — статус «Отменено» (строка остаётся, в расчёт не идёт).
+ */
+export function restoreGuarded(who = 'Сверка графиков', today = mskToday()): { restored: number; keys: string[] } {
+  const rows = finDb().prepare('SELECT key, op FROM fin_restore').all() as Array<{ key: string; op: string }>;
+  const keys: string[] = [];
+  tx(() => {
+    for (const r of rows) {
+      let o: FinOp | null = null;
+      try { o = JSON.parse(r.op); } catch (e) { console.warn('[finance] строка для возврата не читается:', r.key, (e as Error).message); }
+      const has = finDb().prepare('SELECT 1 FROM fin_op WHERE key = ?').get(r.key);
+      finDb().prepare('DELETE FROM fin_restore WHERE key = ?').run(r.key);
+      if (!o || has || o.date < today) continue;
+      const res = finDb().prepare(INS).run(params({ ...o, key: r.key }, who));
+      if (o.items?.length) writeItems(Number(res.lastInsertRowid), o.items);
+      keys.push(r.key);
+    }
+  });
+  if (keys.length) {
+    log(who, 'op.restore', { keys });
+    console.warn(`[finance] возвращены удалённые строки по графику: ${keys.length} (${keys.slice(0, 5).join(', ')}${keys.length > 5 ? '…' : ''})`);
+  }
+  return { restored: keys.length, keys };
+}
+
+// ─── справочник дней (30.11) ───────────────────────────────────────────────
+// Блоки частых операций («День 1», «Аренда и зарплаты»…): владелец с партнёром собирают их сами,
+// потом копируют блок целиком или отдельные строки на нужную дату календаря.
+export type TplOp = { id: number; blockId: number; pos: number; type: 'in' | 'out'; cat: string; descr: string; plan: number; account: string; resp: string; comment: string };
+export type TplBlock = { id: number; name: string; pos: number; ops: TplOp[] };
+export function tplAll(): TplBlock[] {
+  const blocks = finDb().prepare('SELECT * FROM fin_tpl_block ORDER BY pos, id').all() as Array<{ id: number; name: string; pos: number }>;
+  const ops = (finDb().prepare('SELECT * FROM fin_tpl_op ORDER BY pos, id').all() as any[]).map(r => ({ id: r.id, blockId: r.block_id, pos: r.pos, type: r.type, cat: r.cat,
+    descr: r.descr, plan: r.plan, account: r.account, resp: r.resp, comment: r.comment }) as TplOp);
+  return blocks.map(b => ({ id: b.id, name: b.name, pos: b.pos, ops: ops.filter(o => o.blockId === b.id) }));
+}
+const blockExists = (id: number) => !!finDb().prepare('SELECT 1 FROM fin_tpl_block WHERE id = ?').get(id);
+const newBlock = (name: string): number => {
+  const m = (finDb().prepare('SELECT MAX(pos) AS m FROM fin_tpl_block').get() as { m: number | null }).m ?? 0;
+  return Number(finDb().prepare('INSERT INTO fin_tpl_block (name, pos) VALUES (?, ?)').run(name, m + 1).lastInsertRowid);
+};
+/** Блок: новый { name }, переименовать { id, name }, удалить { id, delete: true }. */
+export function tplBlock(body: any, who: string): TplBlock[] {
+  const id = Number(body?.id) || 0;
+  if (body?.delete) {
+    tx(() => { finDb().prepare('DELETE FROM fin_tpl_op WHERE block_id = ?').run(id); finDb().prepare('DELETE FROM fin_tpl_block WHERE id = ?').run(id); });
+    log(who, 'tpl.block.delete', { id }); return tplAll();
+  }
+  const name = String(body?.name ?? '').trim().slice(0, 120); if (!name) throw new Error('назовите блок');
+  if (id) { if (!blockExists(id)) throw new Error('блок уже удалён — обновите страницу'); finDb().prepare('UPDATE fin_tpl_block SET name = ? WHERE id = ?').run(name, id); }
+  else newBlock(name);
+  log(who, id ? 'tpl.block.rename' : 'tpl.block.add', { id, name }); return tplAll();
+}
+function cleanTplOp(o: any): Omit<TplOp, 'id' | 'pos'> {
+  const blockId = Number(o?.blockId) || 0; if (!blockExists(blockId)) throw new Error('блок не найден — обновите страницу');
+  if (o.type !== 'in' && o.type !== 'out') throw new Error('приход или расход?');
+  const plan = Number(o.plan); if (!Number.isFinite(plan) || plan < 0) throw new Error('сумма — не число');
+  if (!String(o.cat ?? '').trim() && !String(o.descr ?? '').trim()) throw new Error('укажите статью или описание');
+  const s = (v: unknown, n = 500) => String(v ?? '').trim().slice(0, n);
+  return { blockId, type: o.type, cat: s(o.cat, 120), descr: s(o.descr), plan: Math.round(plan * 100) / 100, account: s(o.account, 120), resp: s(o.resp, 120), comment: s(o.comment, 1000) };
+}
+const tplParams = (o: Omit<TplOp, 'id'>) => ({ block_id: o.blockId, pos: o.pos, type: o.type, cat: o.cat, descr: o.descr, plan: o.plan, account: o.account, resp: o.resp, comment: o.comment });
+const TPL_INS = 'INSERT INTO fin_tpl_op (block_id, pos, type, cat, descr, plan, account, resp, comment) VALUES (@block_id, @pos, @type, @cat, @descr, @plan, @account, @resp, @comment)';
+const tplEnd = (blockId: number) => ((finDb().prepare('SELECT MAX(pos) AS m FROM fin_tpl_op WHERE block_id = ?').get(blockId) as { m: number | null }).m ?? 0) + 1;
+/** Строка блока: новая / правка { id, … } / удалить { ids, delete: true }. */
+export function tplOp(body: any, who: string): TplBlock[] {
+  if (body?.delete) {
+    const ids = (Array.isArray(body.ids) ? body.ids : [body.id]).map(Number).filter((n: number) => n > 0);
+    tx(() => { const st = finDb().prepare('DELETE FROM fin_tpl_op WHERE id = ?'); for (const x of ids) st.run(x); });
+    log(who, 'tpl.op.delete', { ids }); return tplAll();
+  }
+  const id = Number(body?.id) || 0;
+  const o = cleanTplOp(body); rememberNames(o);
+  if (id) {
+    const old = finDb().prepare('SELECT * FROM fin_tpl_op WHERE id = ?').get(id) as any; if (!old) throw new Error('строка уже удалена — обновите страницу');
+    finDb().prepare('UPDATE fin_tpl_op SET block_id=@block_id, pos=@pos, type=@type, cat=@cat, descr=@descr, plan=@plan, account=@account, resp=@resp, comment=@comment WHERE id=@id')
+      .run({ ...tplParams({ ...o, pos: old.block_id === o.blockId ? old.pos : tplEnd(o.blockId) }), id });
+  } else finDb().prepare(TPL_INS).run(tplParams({ ...o, pos: tplEnd(o.blockId) }));
+  log(who, id ? 'tpl.op.edit' : 'tpl.op.add', { id, ...o }); return tplAll();
+}
+/** Порядок строк блока (перетаскивание). */
+export function tplOrder(body: any): TplBlock[] {
+  const blockId = Number(body?.blockId) || 0;
+  const ids = (Array.isArray(body?.ids) ? body.ids : []).map(Number);
+  tx(() => { const st = finDb().prepare('UPDATE fin_tpl_op SET pos = ? WHERE id = ? AND block_id = ?'); ids.forEach((id: number, i: number) => st.run(i + 1, id, blockId)); });
+  return tplAll();
+}
+/** Справочник → календарь на дату `to`: статус «План», в конец дня, в порядке блока. blockIds — блоки целиком, ids — отдельные строки. */
+export function tplApply(body: any, who: string): { ops: FinOp[]; dates: string[] } {
+  const to = String(body?.to ?? ''); if (!isDate(to)) throw new Error('выберите день, куда копировать');
+  const bIds = new Set((Array.isArray(body?.blockIds) ? body.blockIds : []).map(Number));
+  const oIds = new Set((Array.isArray(body?.ids) ? body.ids : []).map(Number));
+  const list = tplAll().flatMap(b => b.ops.filter(o => bIds.has(b.id) || oIds.has(o.id)));
+  if (!list.length) throw new Error('в выбранном нет ни одной строки');
+  if (list.length > 300) throw new Error('за раз — не больше 300 строк');
+  const out: FinOp[] = [];
+  tx(() => {
+    let pos = nextPos(to);
+    for (const t of list) {
+      const o = { date: to, type: t.type, cat: t.cat, descr: t.descr, plan: t.plan, fact: null, status: 'План' as OpStatus, account: t.account, source: who, resp: t.resp, comment: t.comment, key: null };
+      const r = finDb().prepare(INS).run(params(o, who));
+      finDb().prepare('UPDATE fin_op SET pos = ? WHERE id = ?').run(pos++, r.lastInsertRowid);
+      out.push(oneOp(r.lastInsertRowid));
+    }
+  });
+  log(who, 'tpl.apply', { to, blockIds: [...bIds], ids: [...oIds], count: out.length });
+  return { ops: out, dates: [to] };
+}
+/** Строки календаря → в блок справочника (blockId или новый блок newName). Дата, статус и факт не переносятся. */
+export function tplFromOps(body: any, who: string): TplBlock[] {
+  const ids = (Array.isArray(body?.ids) ? body.ids : []).map(Number).filter((n: number) => n > 0);
+  if (!ids.length) throw new Error('не выбрано ни одной строки');
+  if (ids.length > 300) throw new Error('за раз — не больше 300 строк');
+  let blockId = Number(body?.blockId) || 0;
+  tx(() => {
+    if (!blockId) {
+      const name = String(body?.newName ?? '').trim().slice(0, 120); if (!name) throw new Error('назовите новый блок');
+      blockId = newBlock(name);
+    } else if (!blockExists(blockId)) throw new Error('блок не найден — обновите страницу');
+    const ops = allOps().filter(o => ids.includes(o.id)).sort((a, b) => (a.date === b.date ? dayOrder(a, b) : a.date < b.date ? -1 : 1));
+    let pos = tplEnd(blockId);
+    const st = finDb().prepare(TPL_INS);
+    for (const o of ops) st.run(tplParams({ blockId, pos: pos++, type: o.type, cat: o.cat, descr: o.descr, plan: o.plan, account: o.account, resp: o.resp, comment: '' }));
+  });
+  log(who, 'tpl.from', { ids, blockId }); return tplAll();
+}
 
 // ─── инвесторы ─────────────────────────────────────────────────────────────
 /** Пересобрать будущие строки вклада: неисполненные строки с ключом `${id}#` заменяются новым графиком. */
@@ -490,6 +658,8 @@ export async function handleFinance(parts: string[], method: string, query: any,
       if (a === 'purchases') return { status: 200, json: { ok: true, today, purchases: purchaseItems(today, Number(query?.days) > 0 ? Math.min(365, Number(query.days)) : 60) } };
       if (a === 'yougile') { const m = await import('./financeYougile'); return { status: 200, json: { ok: true, enabled: !!process.env.YOUGILE_KEY, state: m.ygState() } }; }
       if (a === 'ozon') { const m = await import('./financeOzon'); return { status: 200, json: { ok: true, state: m.ozState() } }; }
+      if (a === 'wb') { const m = await import('./financeWb'); return { status: 200, json: { ok: true, state: m.wbState() } }; }
+      if (a === 'tpl') return { status: 200, json: { ok: true, blocks: tplAll() } };
       if (a === 'log') return { status: 200, json: { ok: true, log: finDb().prepare('SELECT * FROM fin_log ORDER BY id DESC LIMIT 200').all() } };
     }
     if (method === 'POST') {
@@ -503,11 +673,19 @@ export async function handleFinance(parts: string[], method: string, query: any,
       }
       // агенту (ключ FIN_AGENT_KEY, route.ts пропускает ему POST op/*) копировать и переносить строки нельзя
       if (a === 'op' && c === 'copy' && who === 'Агент финансов') return { status: 403, json: { error: 'forbidden', reason: 'агент строки не копирует и не переносит' } };
+      if (a === 'op' && c === 'order' && who === 'Агент финансов') return { status: 403, json: { error: 'forbidden', reason: 'агент порядок строк не меняет' } };
+      if (a === 'op' && c === 'order') return { status: 200, json: { ok: true, ...orderDay(b, who) } };
       if (a === 'op' && c === 'copy') return { status: 200, json: { ok: true, ...copyOps(b, who) } };
       if (a === 'op') return { status: 200, json: { ok: true, op: saveOp(b.op ?? b, who) } };
       if (a === 'lists') return { status: 200, json: { ok: true, lists: editList(b, who) } };
+      if (a === 'tpl' && c === 'block') return { status: 200, json: { ok: true, blocks: tplBlock(b, who) } };
+      if (a === 'tpl' && c === 'op') return { status: 200, json: { ok: true, blocks: tplOp(b, who) } };
+      if (a === 'tpl' && c === 'order') return { status: 200, json: { ok: true, blocks: tplOrder(b) } };
+      if (a === 'tpl' && c === 'apply') return { status: 200, json: { ok: true, ...tplApply(b, who) } };
+      if (a === 'tpl' && c === 'from') return { status: 200, json: { ok: true, blocks: tplFromOps(b, who) } };
       if (a === 'settings') return { status: 200, json: { ok: true, settings: setSettings(b, who) } };
       if (a === 'ozon' && c === 'refresh' && who !== 'Агент финансов') { const m = await import('./financeOzon'); return { status: 200, json: { ok: true, state: await m.syncOzonPayouts('кнопка ' + who) } }; }
+      if (a === 'wb' && c === 'refresh' && who !== 'Агент финансов') { const m = await import('./financeWb'); return { status: 200, json: { ok: true, state: await m.syncWbPayouts('кнопка ' + who) } }; }
       if (a === 'balance' && c === 'refresh') return { status: 200, json: { ok: true, ...(await refreshBalance(who)) } };
       if (a === 'investors' && c === 'deal') return { status: 200, json: { ok: true, deal: saveDeal(b.deal ?? b, who) } };
       if (a === 'investors' && c === 'move') return { status: 200, json: { ok: true, deal: addMove(b.move ?? b, who) } };

@@ -36,6 +36,8 @@ export type FinOp = {
   updatedBy?: string;
   /** Товары закупки (21.11): артикул и штуки. Сумма от них не считается — её пишут руками. */
   items?: OpItem[];
+  /** Порядок внутри дня (30.11, перетаскивание мышкой). null — как раньше: приходы, потом расходы, по времени внесения. */
+  pos?: number | null;
 };
 /** Товар в строке закупки: артикул «Склада», название для показа, штук. */
 export type OpItem = { article: string; name: string; qty: number };
@@ -128,7 +130,7 @@ export function monthView(month: string, ops: FinOp[], s: FinSettings, today: st
   const byDay = new Map<string, FinOp[]>();
   for (const o of ops) if (monthOf(o.date) === month) { if (!byDay.has(o.date)) byDay.set(o.date, []); byDay.get(o.date)!.push(o); }
   const list: MonthDay[] = days.map(d => {
-    const dayOps = (byDay.get(d) ?? []).sort((a, b) => (a.type === b.type ? a.id - b.id : a.type === 'in' ? -1 : 1));
+    const dayOps = (byDay.get(d) ?? []).sort(dayOrder);
     let inn = 0, out = 0; for (const o of dayOps) { const a = opAmount(o); if (o.type === 'in') inn += a; else out += a; }
     const c = cash.get(d);
     return { date: d, ops: dayOps, in: inn, out, end: c ? c.end : null, signal: c ? signalOf(c.end, s.minBalance) : null };
@@ -154,6 +156,16 @@ export function dealCalc(d: InvestorDeal, moves: InvestorMove[]): DealCalc {
 }
 
 export type NewOp = Omit<FinOp, 'id'>;
+/** Порядок строк внутри дня: сначала по «pos» (перетащили мышкой), строки без него — в конце, приходы раньше расходов. */
+export function dayOrder(a: Pick<FinOp, 'id' | 'type' | 'pos'>, b: Pick<FinOp, 'id' | 'type' | 'pos'>): number {
+  const pa = a.pos ?? null, pb = b.pos ?? null;
+  if (pa !== null && pb !== null && pa !== pb) return pa - pb;
+  if (pa !== null && pb === null) return -1;
+  if (pa === null && pb !== null) return 1;
+  return a.type === b.type ? a.id - b.id : a.type === 'in' ? -1 : 1;
+}
+/** Ключи строк по графику (кредиты, вклады, выплаты площадок): удалённую будущую строку агент вернёт при сверке (30.11). */
+export const isGuardedKey = (k: string | null | undefined) => !!k && /^(K-|INV-|OZ#|WB#)/.test(k);
 /** Будущие выплаты по вкладу для календаря (ключи `${id}#…`). */
 export function investorSchedule(c: DealCalc, today: string): NewOp[] {
   if (c.status !== 'Действует') return [];

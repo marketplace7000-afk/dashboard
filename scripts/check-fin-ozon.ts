@@ -33,8 +33,8 @@ const OZON = { result: { details: [
   try {
     const weeks = z.parseWeeks(OZON);
     const pays = z.payoutsFrom(weeks, '2026-11-23');
-    check('даты выплат — среды через 2 недели; стык месяцев сложен; открытая неделя не взята',
-      pays.map(p => [p.date, p.amount]), [['2026-11-11', 3397828], ['2026-11-18', 2559285], ['2026-11-25', 2328112], ['2026-12-02', 2702609], ['2026-12-09', 5171321]]);
+    check('даты выплат — среды через 2 недели; стык месяцев сложен; идущая неделя взята (Ozon считает её заранее)',
+      pays.map(p => [p.date, p.amount, p.open]), [['2026-11-11', 3397828, false], ['2026-11-18', 2559285, false], ['2026-11-25', 2328112, false], ['2026-12-02', 2702609, false], ['2026-12-09', 5171321, false], ['2026-12-16', 12086572, true]]);
     check('подпись периода у выплаты 18.11 — 26.10–01.11', [pays[1].begin, pays[1].end], ['2026-10-26', '2026-11-01']);
 
     const base = { type: 'in', cat: 'Выплата Ozon', account: 'Номинальный счёт (Альт1)', resp: '', comment: '' };
@@ -45,14 +45,14 @@ const OZON = { result: { details: [
 
     const res = z.applyPayouts(weeks, '2026-11-23', new Date('2026-11-23T05:06:00Z'));
     const by = (id: number) => f.allOps().find(o => o.id === id)!;
-    check('итог прохода: 1 добавлена (09.12), 2 исправлены (25.11, примерная 03.12 → 02.12)', [res.added, res.updated], [1, 2]);
+    check('итог прохода: 1 добавлена (09.12), 3 исправлены (25.11, примерная 03.12 → 02.12, прогноз 16.12)', [res.added, res.updated], [1, 3]);
     check('«Исполнено» 18.11 не тронуто', [by(paid18.id).descr, by(paid18.id).fact], ['Ozon · старая подпись', 2559285]);
     check('25.11: сумма из Ozon, подпись периода, «было» в комментарии', [by(r25.id).plan, by(r25.id).descr, by(r25.id).comment.includes('было 2 323 181 ₽')],
       [2328112, 'Ozon Avto Vibe · реализация за 02.11–08.11', true]);
     check('примерная строка 03.12 стала выплатой 02.12 с ключом', [by(loose.id).date, by(loose.id).plan, by(loose.id).key, by(loose.id).status], ['2026-12-02', 2702609, 'OZ#2026-12-02', 'Подтверждено']);
     const n09 = f.allOps().find(o => o.key === 'OZ#2026-12-09');
     check('новая выплата 09.12 добавлена', [n09?.plan, n09?.status, n09?.account, n09?.source], [5171321, 'Подтверждено', 'Номинальный счёт (Альт1)', 'Ozon API']);
-    check('прогноз 16.12 (неделя ещё идёт) не тронут', [by(fc16.id).plan, by(fc16.id).status], [3000000, 'Прогноз']);
+    check('прогноз 16.12 (неделя ещё идёт) — сумма из Ozon с пометкой', [by(fc16.id).plan, by(fc16.id).status, by(fc16.id).comment.includes('ещё идёт')], [12086572, 'Подтверждено', true]);
     check('выплаты не стали «Исполнено» сами', f.allOps().filter(o => o.source === 'Ozon API' || o.key?.startsWith('OZ#')).filter(o => o.status === 'Исполнено').length, 1);
 
     const again = z.applyPayouts(weeks, '2026-11-23', new Date('2026-11-23T09:06:00Z'));

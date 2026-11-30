@@ -64,6 +64,19 @@ const check = (name: string, got: unknown, want: unknown) => {
     const cancelled = f.allOps().find(o => o.key === 'WB#2027-01-19')!;
     f.saveOp({ ...cancelled, status: 'Отменено' }, 'Владелец');
     check('«Отменено» — строка остаётся, возвращать нечего', [f.allOps().filter(o => o.key === 'WB#2027-01-19').length, f.restoreGuarded('Сверка графиков', '2026-11-30').restored], [1, 0]);
+
+    // кнопка «Выплаты и кредиты»: платежи кредита из запомненного графика (в т. ч. из журнала удалённых), погашенный кредит — нет
+    f.saveLoan({ loan: { id: 'K-1', lender: 'Альт1', status: 'Действует' } }, 'проверка');
+    f.saveLoan({ loan: { id: 'K-9', lender: 'Старый', status: 'Погашен' } }, 'проверка');
+    const p1 = mk('Альт1 · платёж 10', 'out', 'K-1#10', '2027-02-01');
+    const p2 = mk('Альт1 · платёж 11', 'out', 'K-1#11', '2027-02-08');
+    const old = mk('Старый · платёж 1', 'out', 'K-9#1', '2027-02-01');
+    f.snapSchedules();
+    f.deleteOp(p1.id, 'Владелец'); f.deleteOp(p2.id, 'Владелец'); f.deleteOp(old.id, 'Владелец');
+    f.finDb().prepare('DELETE FROM fin_restore').run();   // как 30.11: очередь возврата очищена
+    const e1 = f.ensureSchedules('кнопка', '2026-11-30');
+    check('кнопка вернула 2 платежа действующего кредита, погашенный — нет', [e1.loans, ['K-1#10', 'K-1#11', 'K-9#1'].map(k => f.allOps().some(o => o.key === k))], [2, [true, true, false]]);
+    check('повторное нажатие ничего не добавляет', f.ensureSchedules('кнопка', '2026-11-30').loans, 0);
   } finally { f.closeFinDb(); rmSync(dir, { recursive: true, force: true }); }
   if (fails) { console.error(`check-fin-tpl: ошибок ${fails}`); process.exit(1); }
   console.log('check-fin-tpl: всё верно');

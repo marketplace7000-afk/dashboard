@@ -207,7 +207,7 @@ function scheduleCacheWarm() {
     if (![8, 12, 18].includes(mskHour())) return;
     // 30.11: сначала вернуть удалённые будущие строки по графику (кредиты, вклады, выплаты), потом сверить выплаты Ozon
     import('./api/_lib/finance')
-      .then(f => { try { f.restoreGuarded(); } catch (e) { console.warn('[finance] возврат строк по графику не прошёл:', (e as Error).message); } })
+      .then(f => { try { f.snapSchedules(); f.restoreGuarded(); } catch (e) { console.warn('[finance] возврат строк по графику не прошёл:', (e as Error).message); } })
       .then(() => import('./api/_lib/financeOzon'))
       .then(m => m.syncOzonPayouts())
       .catch(e => console.warn('[finance-ozon] проход не запущен:', (e as Error).message));

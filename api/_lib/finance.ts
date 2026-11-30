@@ -69,6 +69,8 @@ export function finDb(): any {
       comment TEXT NOT NULL DEFAULT '');
     -- 30.11: удалённые будущие строки по графику (кредиты, вклады, выплаты площадок) — сверка возвращает их в календарь
     CREATE TABLE IF NOT EXISTS fin_restore (key TEXT PRIMARY KEY, op TEXT NOT NULL, deleted_at TEXT NOT NULL, deleted_by TEXT NOT NULL);
+    -- 30.11: графики кредитов — последний известный вид каждого платежа (ключ K-n#m); кнопка «Выплаты и кредиты» ставит недостающие будущие
+    CREATE TABLE IF NOT EXISTS fin_sched (key TEXT PRIMARY KEY, op TEXT NOT NULL, updated_at TEXT NOT NULL);
   `);
   // 30.11: порядок строк внутри дня (перетаскивание мышкой)
   if (!(db.prepare('PRAGMA table_info(fin_op)').all() as Array<{ name: string }>).some(c => c.name === 'pos')) db.exec('ALTER TABLE fin_op ADD COLUMN pos REAL');
@@ -339,6 +341,66 @@ const nextPos = (date: string): number => {
  * Удалённая человеком строка с ключом K-/INV-/OZ#/WB# и датой не раньше сегодня встаёт обратно, если такого ключа в календаре нет.
  * Убрать платёж насовсем — статус «Отменено» (строка остаётся, в расчёт не идёт).
  */
+/**
+ * Графики кредитов (30.11): запомнить каждый платёж K-n#m в последнем виде (правки человека тоже).
+ * Первый раз — ещё и из журнала (там лежат удалённые 30.11 строки 2027 года).
+ */
+export function snapSchedules(): number {
+  const up = finDb().prepare('INSERT INTO fin_sched (key, op, updated_at) VALUES (?, ?, ?) ON CONFLICT(key) DO UPDATE SET op = excluded.op, updated_at = excluded.updated_at');
+  let n = 0;
+  tx(() => {
+    if (!(finDb().prepare('SELECT 1 FROM fin_sched LIMIT 1').get())) {
+      const rows = finDb().prepare("SELECT action, detail FROM fin_log WHERE action IN ('op.add', 'op.edit', 'op.delete') AND detail LIKE '%\"key\":\"K-%' ESCAPE '\\' ORDER BY id").all() as Array<{ action: string; detail: string }>;
+      for (const r of rows) {
+        let o: any = null; try { const d = JSON.parse(r.detail); o = r.action === 'op.edit' ? d.to : d; } catch (e) { console.warn('[finance] строка журнала не читается:', (e as Error).message); }
+        if (o?.key && /^K-\d+#/.test(o.key)) { up.run(o.key, JSON.stringify(o), now()); n++; }
+      }
+    }
+    for (const o of allOps().filter(x => x.key && /^K-\d+#/.test(x.key))) { up.run(o.key, JSON.stringify(o), now()); n++; }
+  });
+  return n;
+}
+/**
+ * Поставить недостающие будущие платежи (30.11, кнопка «Выплаты и кредиты»):
+ *  • кредиты — по запомненному графику (fin_sched), только действующие кредиты, дата не раньше сегодня, ключа в календаре нет;
+ *  • инвесторы — по условиям действующих вкладов (как при сохранении вклада), только недостающие строки.
+ * Ничего не удаляет и не меняет. Убрать платёж насовсем — статус «Отменено» (строка остаётся, ключ занят).
+ */
+export function ensureSchedules(who: string, today = mskToday()): { loans: number; investors: number } {
+  snapSchedules();
+  const have = new Set((finDb().prepare('SELECT key FROM fin_op WHERE key IS NOT NULL').all() as Array<{ key: string }>).map(r => r.key));
+  const active = new Set((finDb().prepare("SELECT id FROM fin_loan WHERE status = 'Действует'").all() as Array<{ id: string }>).map(r => r.id));
+  const res = { loans: 0, investors: 0 };
+  tx(() => {
+    for (const r of finDb().prepare('SELECT key, op FROM fin_sched ORDER BY key').all() as Array<{ key: string; op: string }>) {
+      if (have.has(r.key) || !active.has(r.key.split('#')[0])) continue;
+      let o: FinOp | null = null; try { o = JSON.parse(r.op); } catch (e) { console.warn('[finance] график не читается:', r.key, (e as Error).message); }
+      if (!o || o.date < today) continue;
+      const done = o.status === 'Исполнено';
+      finDb().prepare(INS).run(params({ ...o, key: r.key, status: done ? 'План' : o.status, fact: done ? null : o.fact }, who));
+      have.add(r.key); res.loans++;
+    }
+    for (const c of dealsCalc()) {
+      const miss = investorSchedule(c, today).filter(o => o.key && !have.has(o.key));
+      insertOps(miss, who); miss.forEach(o => have.add(o.key!)); res.investors += miss.length;
+    }
+  });
+  if (res.loans || res.investors) log(who, 'op.schedule', res);
+  return res;
+}
+/** Кнопка «Выплаты и кредиты»: графики кредитов и вкладов, возврат удалённых, выплаты Ozon и WB из кабинетов. */
+export async function syncAll(who: string): Promise<{ loans: number; investors: number; restored: number; ozon: string; wb: string }> {
+  const sch = ensureSchedules(who);
+  const restored = restoreGuarded(who).restored;
+  const say = (s: { ok: boolean; error?: string; added: number; updated: number } | null, skip?: string) =>
+    skip ?? (!s ? 'не настроено' : s.ok ? `новых ${s.added}, исправлено ${s.updated}` : 'не прочитано: ' + (s.error ?? ''));
+  const oz = await import('./financeOzon'); const wb = await import('./financeWb');
+  const ozS = await oz.syncOzonPayouts('кнопка ' + who);
+  // у WB лимит — 1 запрос в минуту: если только что обновлялись, не ждём очередь
+  const last = wb.wbState(); const fresh = last?.ok && Date.now() - Date.parse(last.at) < 90_000;
+  const wbS = fresh ? null : await wb.syncWbPayouts('кнопка ' + who);
+  return { ...sch, restored, ozon: say(ozS), wb: say(wbS, fresh ? 'обновлялись минуту назад' : undefined) };
+}
 export function restoreGuarded(who = 'Сверка графиков', today = mskToday()): { restored: number; keys: string[] } {
   const rows = finDb().prepare('SELECT key, op FROM fin_restore').all() as Array<{ key: string; op: string }>;
   const keys: string[] = [];
@@ -686,6 +748,7 @@ export async function handleFinance(parts: string[], method: string, query: any,
       if (a === 'settings') return { status: 200, json: { ok: true, settings: setSettings(b, who) } };
       if (a === 'ozon' && c === 'refresh' && who !== 'Агент финансов') { const m = await import('./financeOzon'); return { status: 200, json: { ok: true, state: await m.syncOzonPayouts('кнопка ' + who) } }; }
       if (a === 'wb' && c === 'refresh' && who !== 'Агент финансов') { const m = await import('./financeWb'); return { status: 200, json: { ok: true, state: await m.syncWbPayouts('кнопка ' + who) } }; }
+      if (a === 'sync' && who !== 'Агент финансов') return { status: 200, json: { ok: true, ...(await syncAll(who)) } };
       if (a === 'balance' && c === 'refresh') return { status: 200, json: { ok: true, ...(await refreshBalance(who)) } };
       if (a === 'investors' && c === 'deal') return { status: 200, json: { ok: true, deal: saveDeal(b.deal ?? b, who) } };
       if (a === 'investors' && c === 'move') return { status: 200, json: { ok: true, deal: addMove(b.move ?? b, who) } };

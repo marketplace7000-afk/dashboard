@@ -523,3 +523,4 @@
   .fin-tpl > header .fin-date { grid-area: d; } .fin-tpl > header .fin-add { grid-area: a; }
   .fin-tpl > header .fin-daysum { grid-area: s; } .fin-tpl > header .fin-tpl-go { grid-area: g; }
 }
+.fin-sync .spin { animation: fin-spin 1s linear infinite; }

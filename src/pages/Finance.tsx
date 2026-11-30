@@ -259,6 +259,17 @@ function CalendarTab({ month, setMonth, meta, linkForm, onLinkFormUsed, onMetaCh
     apiPost('/api/finance/op/order', { date, ids }).then(() => void reload()).catch(e => { setToast('Порядок не сохранился: ' + errText(e)); void reload(); });
   });
   const [toTpl, setToTpl] = useState(false);
+  // 30.11: «Выплаты и кредиты» — сразу забрать выплаты Ozon/WB из кабинетов и поставить недостающие платежи по кредитам и вкладам
+  const [syncBusy, setSyncBusy] = useState(false);
+  const syncNow = async () => {
+    setSyncBusy(true);
+    try {
+      const r = await apiPost<{ loans: number; investors: number; restored: number; ozon: string; wb: string }>('/api/finance/sync', {});
+      const d = r.data;
+      setToast(`Кредиты: +${d.loans} · инвесторы: +${d.investors}${d.restored ? ` · возвращено ${d.restored}` : ''} · Ozon: ${d.ozon} · WB: ${d.wb}`);
+      void reload(); onMetaChange?.();
+    } catch (e) { setToast('Не обновилось: ' + errText(e)); } finally { setSyncBusy(false); }
+  };
   const [form, setForm] = useState<Partial<FinOp> | null>(null);
   useEffect(() => { if (linkForm) { setForm({ date: meta.today, ...linkForm }); onLinkFormUsed?.(); } }, [linkForm]);
   // выбранные строки (21.11): копировать / переместить в другой день
@@ -361,6 +372,10 @@ function CalendarTab({ month, setMonth, meta, linkForm, onLinkFormUsed, onMetaCh
         </div>
         <span className="fin-spacer" />
         <button className="btn" onClick={() => void reload()} disabled={busy} title="Обновить"><ArrowClockwiseIcon /></button>
+        <button className="btn fin-sync" onClick={() => void syncNow()} disabled={syncBusy}
+          title="Забрать выплаты Ozon и WB из кабинетов сейчас и поставить недостающие будущие платежи по кредитам (Альт1, Ко-Фи, займ Ozon) и инвесторам">
+          <ArrowClockwiseIcon className={syncBusy ? 'spin' : ''} /> {syncBusy ? 'Обновляю…' : 'Выплаты и кредиты'}
+        </button>
         <button className="btn btn-primary" onClick={() => setForm({ date: v && month === v.today.slice(0, 7) ? v.today : `${month}-01`, type: 'out', status: 'План' })}><PlusIcon /> Операция</button>
       </div>
       {err && <div className="fin-alert">Месяц не загрузился: {err}</div>}

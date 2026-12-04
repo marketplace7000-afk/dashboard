@@ -202,6 +202,54 @@ const WB_CREATE = (auth: Record<string, string>, sets: { key: string; nmIDs: num
   return out;
 })(${JSON.stringify(auth)}, ${JSON.stringify(sets)})`;
 
+// Набор с теми же карточками, созданный за последние 3 часа (04.12.2026): после перезагрузки страницы
+// не знаем, дошёл ли запрос до WB, — сначала ищем набор в истории, чтобы не списать лимит дважды.
+const WB_FIND_RECENT = (auth: Record<string, string>, nmIDs: number[]) => `(async (A, NMS) => {
+  const r = await fetch('https://seller-content.wildberries.ru/ns/analytics-api/content-analytics/api/v1/competitor-comparison/history', {
+    method: 'POST', credentials: 'include', headers: Object.assign({}, A, { 'Content-Type': 'application/json' }),
+    body: JSON.stringify({ orderBy: { field: 'date', mode: 'desc' }, limit: 20, offset: 0 }) });
+  if (!r.ok) return null;
+  const j = await r.json().catch(() => null);
+  const want = NMS.map(Number).sort((a, b) => a - b).join(',');
+  for (const h of (j && j.data) || []) {
+    const have = (h.nms || []).map(n => Number(n.nmID)).sort((a, b) => a - b).join(',');
+    const t = Date.parse(h.date);
+    const recent = Number.isFinite(t) ? Date.now() - t < 3 * 3600000 : String(h.date || '').slice(0, 10) === new Date().toISOString().slice(0, 10);
+    if (have === want && recent) return h.ID || h.id || 'найден в истории';
+  }
+  return null;
+})(${JSON.stringify(auth)}, ${JSON.stringify(nmIDs)})`;
+
+/** Ошибка из-за того, что страница кабинета перезагрузилась посреди запроса (после включения ПК / возврата сети). */
+const NAV_ERR = /Execution context was destroyed|because of a navigation|Target (page, context or browser )?(has been )?closed|frame was detached/i;
+
+/**
+ * Создать сравнения по одному набору (04.12.2026). Раньше все наборы создавались одним вызовом, и перезагрузка
+ * страницы сразу после старта агента роняла их все (20.11 и 04.12). Теперь: ждём, пока страница успокоится;
+ * при обрыве из-за перезагрузки — ждём ещё, проверяем историю (не создан ли уже) и пробуем снова, до 3 раз.
+ */
+async function wbCreateCompares(task: AgentTask, page: Page, getAuth: () => Record<string, string> | null, compare: { key: string; nmIDs: number[] }[]): Promise<any[]> {
+  await page.waitForLoadState('networkidle', { timeout: 20_000 }).catch(() => {});
+  await sleep(3000);
+  const out: any[] = [];
+  for (const s of compare) {
+    let res: any = null;
+    for (let attempt = 1; attempt <= 3; attempt++) {
+      try { res = ((await page.evaluate(WB_CREATE(getAuth() ?? {}, [s]))) as any[])[0]; }
+      catch (e) { res = { key: s.key, nmIDs: s.nmIDs, id: null, error: (e as Error).message.slice(0, 160) }; }
+      if (!res?.error || !NAV_ERR.test(String(res.error)) || attempt === 3) break;
+      await api.log(task.id, 'warn', `сравнение ${s.key}: страница кабинета перезагрузилась — жду и пробую снова (попытка ${attempt + 1} из 3)`);
+      await page.waitForLoadState('networkidle', { timeout: 30_000 }).catch(() => {});
+      await sleep(8000);
+      const found = await page.evaluate(WB_FIND_RECENT(getAuth() ?? {}, s.nmIDs)).catch(() => null);
+      if (found) { res = { key: s.key, nmIDs: s.nmIDs, id: typeof found === 'number' || /^d+$/.test(String(found)) ? found : null, ok: true, error: null }; break; }
+    }
+    out.push(res);
+    if (res?.error && /[Ll]imit/.test(String(res.error))) break;
+  }
+  return out;
+}
+
 // Показы карточек WB по дням (26.10.2026, для CTR в РНП): «Воронка продаж» кабинета
 // (v1/sales-funnel/report). В открытом API показов нет. Отчёт отдаёт не больше 50 товаров
 // и пагинацию не понимает, поэтому список товаров передаём сами пачками по 50 — так сумма
@@ -640,8 +688,7 @@ export async function runCompetitorWatch(task: AgentTask, settings: AgentSetting
       let created: any[] | null = null;
       if (compare.length) {
         await api.progress(task.id, stage(1, `Создаю сравнения в кабинете WB: ${compare.length}`, { items_done: 0, items_total: compare.length }), true);
-        try { created = await page.evaluate(WB_CREATE(auth, compare)) as any[]; }
-        catch (e) { created = compare.map(c => ({ key: c.key, nmIDs: c.nmIDs, id: null, error: (e as Error).message.slice(0, 160) })); }
+        created = await wbCreateCompares(task, page, () => getAuth() ?? auth, compare);
         const ok = created.filter(c => c.id || c.ok).length;
         await api.progress(task.id, stage(1, `Сравнений создано: ${ok} из ${compare.length}`, { items_done: ok, items_total: compare.length }), true);
         for (const c of created.filter(c => c.error)) await api.log(task.id, 'warn', `сравнение ${c.key}: ${String(c.error).slice(0, 200)}`);

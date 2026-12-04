@@ -94,6 +94,18 @@ const check = (name: string, got: unknown, want: unknown) => {
     f.saveOp({ ...fc[4], status: 'Отменено' }, 'Владелец');
     f.finDb().prepare('DELETE FROM fin_restore').run();
     check('удалённый прогноз встаёт снова, отменённый — нет', f.ensurePayoutForecasts('Прогноз выплат', '2026-11-30'), 1);
+
+    // 04.12: вклады инвесторов — удалённые проценты/возврат встают сами; «Продлить на год» = тело + невыплаченные проценты на 12 мес.
+    const deal = f.saveDeal({ person: 'Иван', name: 'Вклад', start: '2026-06-15', amount: 1000000, rate: 24, term: 12, mode: 'Ежемесячно' }, 'проверка');
+    const invRows = () => f.allOps().filter(o => o.key?.startsWith(deal.id + '#'));
+    const jan = invRows().find(o => o.key === `${deal.id}#%2027-01`)!;
+    f.deleteOp(jan.id, 'Владелец');
+    check('удалённые проценты за январь вклада встают сверкой', [f.ensureSchedules('Сверка графиков').investors, invRows().some(o => o.key === `${deal.id}#%2027-01`)], [1, true]);
+    const remInt = f.dealsCalc().find(d => d.id === deal.id)!.remInt;
+    const nd = f.prolongYear({ id: deal.id }, 'проверка');
+    check('продлить на год: новый вклад = тело + проценты, 12 мес., та же ставка, с даты окончания',
+      [nd.amount, nd.term, nd.rate, nd.start, nd.mode, f.dealsCalc().find(d => d.id === deal.id)!.status, invRows().filter(o => o.status !== 'Исполнено').length],
+      [1000000 + remInt, 12, 24, '2027-06-15', 'Ежемесячно', 'Пролонгирован', 0]);
   } finally { f.closeFinDb(); rmSync(dir, { recursive: true, force: true }); }
   if (fails) { console.error(`check-fin-tpl: ошибок ${fails}`); process.exit(1); }
   console.log('check-fin-tpl: всё верно');

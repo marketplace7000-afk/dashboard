@@ -524,3 +524,6 @@
   .fin-tpl > header .fin-daysum { grid-area: s; } .fin-tpl > header .fin-tpl-go { grid-area: g; }
 }
 .fin-sync .spin { animation: fin-spin 1s linear infinite; }
+
+/* 04.12: «Продлить на год» в строке возврата вклада */
+.sa.fin .fin-tools .fin-prolong { font-size: var(--sa-small); white-space: nowrap; color: var(--accent, inherit); }

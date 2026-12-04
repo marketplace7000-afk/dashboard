@@ -264,9 +264,9 @@ function CalendarTab({ month, setMonth, meta, linkForm, onLinkFormUsed, onMetaCh
   const syncNow = async () => {
     setSyncBusy(true);
     try {
-      const r = await apiPost<{ loans: number; payouts: number; restored: number; ozon: string; wb: string }>('/api/finance/sync', {});
+      const r = await apiPost<{ loans: number; payouts: number; investors: number; restored: number; ozon: string; wb: string }>('/api/finance/sync', {});
       const d = r.data;
-      setToast(`Кредиты: +${d.loans} · прогноз выплат: +${d.payouts}${d.restored ? ` · возвращено ${d.restored}` : ''} · Ozon: ${d.ozon} · WB: ${d.wb}`);
+      setToast(`Кредиты: +${d.loans} · инвесторы: +${d.investors} · прогноз выплат: +${d.payouts}${d.restored ? ` · возвращено ${d.restored}` : ''} · Ozon: ${d.ozon} · WB: ${d.wb}`);
       void reload(); onMetaChange?.();
     } catch (e) { setToast('Не обновилось: ' + errText(e)); } finally { setSyncBusy(false); }
   };
@@ -290,7 +290,7 @@ function CalendarTab({ month, setMonth, meta, linkForm, onLinkFormUsed, onMetaCh
     const back = chosen.filter(o => isGuardedKey(o.key) && o.date >= meta.today && o.status !== 'Исполнено').length;
     const days = [...new Set(chosen.map(o => ddmm(o.date)))];
     if (!window.confirm(`Удалить ${sel.size} ${sel.size === 1 ? 'строку' : 'строк(и)'}${days.length ? ` (${days.length > 8 ? `${days.length} дней` : days.join(', ')})` : ''} на ${rub(sum)}?`
-      + (back ? `\n\n${back} из них — платежи Альт1 / Ко-Фи и выплаты WB/Ozon. Сайт вернёт их при ближайшей сверке (08:06, 12:06 или 18:06), чтобы они не потерялись. Убрать такой платёж насовсем — статус «Отменено».` : '')
+      + (back ? `\n\n${back} из них — платежи Альт1 / Ко-Фи, инвесторам и выплаты WB/Ozon. Сайт вернёт их при ближайшей сверке (08:06, 12:06 или 18:06), чтобы они не потерялись. Убрать такой платёж насовсем — статус «Отменено».` : '')
       + (sel.size - back > 0 ? '\n\nОстальные строки вернуть будет нельзя.' : ''))) return;
     setCopyBusy(true);
     try {
@@ -353,6 +353,17 @@ function CalendarTab({ month, setMonth, meta, linkForm, onLinkFormUsed, onMetaCh
     try { await apiPost('/api/finance/op', { op: { ...o, status, fact } }); setToast(`${o.cat || o.descr}: ${status.toLowerCase()}`); void reload(); }
     catch (e) { setToast('Не сохранилось: ' + errText(e)); }
   };
+  // 04.12: строка возврата вклада / процентов в конце срока → «Продлить на год»: тело + проценты становятся новым вкладом на 12 мес.
+  const prolongYear = async (o: FinOp) => {
+    const id = (o.key ?? '').split('#')[0];
+    try {
+      const r = await apiGet<{ deals: DealCalc[] }>('/api/finance/investors');
+      const d = r.data.deals.find(x => x.id === id); if (!d) { setToast('Вклад не найден — обновите страницу'); return; }
+      if (!window.confirm(prolongText(d, meta.today))) return;
+      const n = await apiPost<{ deal: DealCalc }>('/api/finance/investors/prolong-year', { id });
+      setToast(`Продлено: ${n.data.deal.id} на ${rub(n.data.deal.amount)} до ${ddmmyy(n.data.deal.end)}`); void reload();
+    } catch (e) { setToast('Не продлилось: ' + errText(e)); }
+  };
   const remove = async (o: FinOp) => {
     if (!window.confirm(`Удалить строку «${o.cat || o.descr}» на ${rub(o.plan)}?`)) return;
     try { await apiPost('/api/finance/op/delete', { id: o.id }); setToast('Строка удалена'); void reload(); } catch (e) { setToast('Не удалилась: ' + errText(e)); }
@@ -373,7 +384,7 @@ function CalendarTab({ month, setMonth, meta, linkForm, onLinkFormUsed, onMetaCh
         <span className="fin-spacer" />
         <button className="btn" onClick={() => void reload()} disabled={busy} title="Обновить"><ArrowClockwiseIcon /></button>
         <button className="btn fin-sync" onClick={() => void syncNow()} disabled={syncBusy}
-          title="Забрать выплаты Ozon и WB из кабинетов сейчас и поставить недостающие будущие платежи Альт1 и Ко-Фи и прогноз выплат до конца следующего года (сайт делает это и сам в 08:06, 12:06, 18:06)">
+          title="Забрать выплаты Ozon и WB из кабинетов сейчас и поставить недостающие будущие платежи Альт1, Ко-Фи, инвесторам и прогноз выплат до конца следующего года (сайт делает это и сам в 08:06, 12:06, 18:06)">
           <ArrowClockwiseIcon className={syncBusy ? 'spin' : ''} /> {syncBusy ? 'Обновляю…' : 'Выплаты и кредиты'}
         </button>
         <button className="btn btn-primary" onClick={() => setForm({ date: v && month === v.today.slice(0, 7) ? v.today : `${month}-01`, type: 'out', status: 'План' })}><PlusIcon /> Операция</button>
@@ -464,6 +475,8 @@ function CalendarTab({ month, setMonth, meta, linkForm, onLinkFormUsed, onMetaCh
                     </>, document.body)}
                   </div>
                   <div className="fin-tools">
+                    {o.key && /^INV-[^#]+#(body|%end)$/.test(o.key) && o.status !== 'Исполнено' && o.status !== 'Отменено' &&
+                      <button className="btn btn-sm fin-prolong" title="Не возвращаем в этом месяце — продлить вклад на год: тело + проценты станут новым вкладом" onClick={() => void prolongYear(o)}>Продлить на год</button>}
                     <button className="btn btn-sm" aria-label="Изменить" onClick={() => setForm(o)}><PencilSimpleIcon /></button>
                     <button className="btn btn-sm" aria-label="Удалить" onClick={() => void remove(o)}><TrashIcon /></button>
                   </div>
@@ -621,6 +634,15 @@ function InvestorsTab({ meta, onOpenMonth }: { meta: Meta; onOpenMonth: (m: stri
       next: list.filter(d => d.status === 'Действует').map(d => d.end).sort()[0] ?? null, last: list.map(d => d.start).sort().reverse()[0] ?? null }));
     return gs.sort((a, b) => sort === 'owed' ? b.owed - a.owed : sort === 'date' ? cmpStr(a.next, b.next) : sort === 'new' ? cmpStr(b.last, a.last) : a.p.localeCompare(b.p, 'ru'));
   }, [data, closed, sort]);
+  const [invToast, setInvToast] = useState('');
+  useEffect(() => { if (!invToast) return; const t = setTimeout(() => setInvToast(''), 5000); return () => clearTimeout(t); }, [invToast]);
+  const prolongYear = async (d: DealCalc) => {
+    if (!window.confirm(prolongText(d, data?.today ?? d.end))) return;
+    try {
+      const n = await apiPost<{ deal: DealCalc }>('/api/finance/investors/prolong-year', { id: d.id });
+      setInvToast(`Продлено: ${n.data.deal.id} на ${rub(n.data.deal.amount)} до ${ddmmyy(n.data.deal.end)}`); void reload(); void opsLoad.reload();
+    } catch (e) { setInvToast('Не продлилось: ' + errText(e)); }
+  };
   if (err) return <div className="fin-alert">Инвесторы не загрузились: {err}</div>;
   if (!data) return <div className="card muted">Загружаю инвесторов…</div>;
   const act = data.deals.filter(d => d.status === 'Действует');
@@ -661,7 +683,8 @@ function InvestorsTab({ meta, onOpenMonth }: { meta: Meta; onOpenMonth: (m: stri
                 <div className="fin-deal-act">{d.status === 'Действует' && <>
                   <button className="btn btn-sm" onClick={() => setDlg({ kind: 'pay', d })}>Выплатить %</button>
                   <button className="btn btn-sm" onClick={() => setDlg({ kind: 'return', d })}>Вернуть</button>
-                  <button className="btn btn-sm" onClick={() => setDlg({ kind: 'prolong', d })}>Продлить</button>
+                  <button className="btn btn-sm btn-primary" title="Тело + невыплаченные проценты станут новым вкладом на 12 месяцев под ту же ставку" onClick={() => void prolongYear(d)}>Продлить на год (+%)</button>
+                  <button className="btn btn-sm" onClick={() => setDlg({ kind: 'prolong', d })}>Продлить…</button>
                   <button className="btn btn-sm" aria-label="Изменить вклад" onClick={() => setDlg({ kind: 'edit', d })}><PencilSimpleIcon /></button>
                 </>}</div>
                 {open === d.id && <div className="fin-deal-moves">
@@ -672,6 +695,7 @@ function InvestorsTab({ meta, onOpenMonth }: { meta: Meta; onOpenMonth: (m: stri
           })}</div>
         </div>
       ))}
+      {invToast && <div className="fin-toast">{invToast}</div>}
       {dlg && <DealForm dlg={dlg} meta={meta} today={data.today} onClose={() => setDlg(null)} onSaved={() => { setDlg(null); void reload(); void opsLoad.reload(); }} />}
     </div>
   );
@@ -1131,6 +1155,13 @@ function ToTplForm({ ids, onClose, onSaved }: { ids: number[]; onClose: () => vo
   );
 }
 
+
+/** Текст подтверждения «Продлить на год»: сколько станет новым вкладом и с какой даты. */
+function prolongText(d: DealCalc, today: string): string {
+  const start = d.end >= today ? d.end : today;
+  return `Продлить вклад ${d.id} (${d.person}) на год?\n\nНовый вклад с ${ddmmyy(start)} на 12 мес. под ${d.rate}%: ${rub(Math.round(d.remBody + d.remInt))}`
+    + ` = тело ${rub(d.remBody)} + невыплаченные проценты ${rub(d.remInt)}.\n\nСтарый вклад станет «Пролонгирован», его выплаты уберутся из календаря, у нового появится свой график.`;
+}
 
 const RESP_PEOPLE = ['Александр', 'Дмитрий', 'Бухгалтер'];
 

@@ -411,12 +411,12 @@ export function ensurePayoutForecasts(who: string, today = mskToday()): number {
  *  • выплаты Ozon и WB — прогноз по неделям до конца следующего года (ensurePayoutForecasts).
  * Ничего не удаляет. Убрать платёж насовсем — статус «Отменено» (строка остаётся, ключ занят).
  */
-export function ensureSchedules(who: string, today = mskToday()): { loans: number; payouts: number } {
+export function ensureSchedules(who: string, today = mskToday()): { loans: number; payouts: number; investors: number } {
   snapSchedules();
   const have = new Set((finDb().prepare('SELECT key FROM fin_op WHERE key IS NOT NULL').all() as Array<{ key: string }>).map(r => r.key));
   const skip = autoLoanSkip();
   const active = new Set((finDb().prepare("SELECT id FROM fin_loan WHERE status = 'Действует'").all() as Array<{ id: string }>).map(r => r.id).filter(id => !skip.has(id)));
-  const res = { loans: 0, payouts: 0 };
+  const res = { loans: 0, payouts: 0, investors: 0 };
   tx(() => {
     for (const r of finDb().prepare('SELECT key, op FROM fin_sched ORDER BY key').all() as Array<{ key: string; op: string }>) {
       if (have.has(r.key) || !active.has(r.key.split('#')[0])) continue;
@@ -427,12 +427,20 @@ export function ensureSchedules(who: string, today = mskToday()): { loans: numbe
       have.add(r.key); res.loans++;
     }
     res.payouts = ensurePayoutForecasts(who, today);
+    // 04.12 (решение владельца): проценты и возвраты по действующим вкладам — тоже; строки считаются от условий вклада, как при его сохранении
+    for (const c of dealsCalc()) {
+      const miss = investorSchedule(c, today).filter(o => o.key && !have.has(o.key));
+      insertOps(miss, who); miss.forEach(o => have.add(o.key!)); res.investors += miss.length;
+    }
   });
-  if (res.loans || res.payouts) { log(who, 'op.schedule', res); console.warn(`[finance] поставлены недостающие строки: кредиты ${res.loans}, прогноз выплат ${res.payouts} (${who})`); }
+  if (res.loans || res.payouts || res.investors) {
+    log(who, 'op.schedule', res);
+    console.warn(`[finance] поставлены недостающие строки: кредиты ${res.loans}, инвесторы ${res.investors}, прогноз выплат ${res.payouts} (${who})`);
+  }
   return res;
 }
 /** Кнопка «Выплаты и кредиты»: графики кредитов, прогноз выплат, возврат удалённых, выплаты Ozon и WB из кабинетов. */
-export async function syncAll(who: string): Promise<{ loans: number; payouts: number; restored: number; ozon: string; wb: string }> {
+export async function syncAll(who: string): Promise<{ loans: number; payouts: number; investors: number; restored: number; ozon: string; wb: string }> {
   const restored = restoreGuarded(who).restored;
   const sch = ensureSchedules(who);
   const say = (s: { ok: boolean; error?: string; added: number; updated: number } | null, skip?: string) =>
@@ -631,6 +639,18 @@ export function addMove(body: any, who: string): DealCalc {
   return dealsCalc().find(x => x.id === dealId)!;
 }
 
+/**
+ * Продлить вклад на год одной кнопкой (04.12, просьба владельца): не выплачиваем в этом месяце — тело и невыплаченные проценты
+ * становятся новым вкладом на 12 месяцев под ту же ставку и с тем же порядком выплат, с даты окончания старого (если она прошла — с сегодня).
+ */
+export function prolongYear(body: any, who: string): DealCalc {
+  const c = dealsCalc().find(x => x.id === String(body?.id ?? '')); if (!c) throw new Error('вклад не найден');
+  if (c.status !== 'Действует') throw new Error('продлить можно только действующий вклад');
+  const amount = Math.round(c.remBody + c.remInt); if (!(amount > 0)) throw new Error('по вкладу ничего не осталось — продлевать нечего');
+  const today = mskToday(); const start = c.end >= today ? c.end : today;
+  return prolong({ id: c.id, name: c.name, start, amount, rate: c.rate, term: 12, mode: c.mode,
+    comment: `продление ${c.id} на год: тело ${Math.round(c.remBody).toLocaleString('ru-RU')} + проценты ${Math.round(c.remInt).toLocaleString('ru-RU')} ₽` }, who);
+}
 export function prolong(body: any, who: string): DealCalc {
   const old = finDb().prepare('SELECT * FROM fin_deal WHERE id = ?').get(String(body?.id ?? '')); if (!old) throw new Error('вклад не найден');
   if (old.status !== 'Действует') throw new Error('продлить можно только действующий вклад');
@@ -795,6 +815,7 @@ export async function handleFinance(parts: string[], method: string, query: any,
       if (a === 'balance' && c === 'refresh') return { status: 200, json: { ok: true, ...(await refreshBalance(who)) } };
       if (a === 'investors' && c === 'deal') return { status: 200, json: { ok: true, deal: saveDeal(b.deal ?? b, who) } };
       if (a === 'investors' && c === 'move') return { status: 200, json: { ok: true, deal: addMove(b.move ?? b, who) } };
+      if (a === 'investors' && c === 'prolong-year') return { status: 200, json: { ok: true, deal: prolongYear(b, who) } };
       if (a === 'investors' && c === 'prolong') return { status: 200, json: { ok: true, deal: prolong(b, who) } };
       if (a === 'loans') return { status: 200, json: { ok: true, loan: saveLoan(b, who) } };
       if (a === 'import') return { status: 200, json: { ok: true, imported: importAll(b, who, query?.force === '1') } };

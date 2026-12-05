@@ -31,7 +31,12 @@ eq('просят 5 %, можно 3 % → встречная цена', [cut.acti
 
 // Экономика: цена ЛК 1000, себестоимость 500, комиссия 20 %, эквайринг 15, логистика 50.
 // Скидка N % от витрины уменьшает цену ЛК на те же N % (соинвест Ozon сохраняется).
-const inp: OzonCalcInput = { price: 1000, cost: 500, commission: 20, spp: 30, drr: 0, acquiring: 15, logistic: 50, storage: 0, returnBase: 0, returnRate: 0, usn: 0, nds: 0 };
+// 05.12.2026: скидка Ozon (10 %) меньше ставки (20 %) — обычный случай новой формулы Ozon
+// (с 01.12), продавцу остаётся ЛК × (1 − ставка), как и до декабря.
+const inp: OzonCalcInput = { price: 1000, cost: 500, commission: 20, spp: 10, drr: 0, acquiring: 15, logistic: 50, storage: 0, returnBase: 0, returnRate: 0, usn: 0, nds: 0 };
+// Скидка Ozon (30 %) больше ставки (20 %): комиссия падает до минимума (1 % ставки = 2 ₽),
+// а продавец получает только цену покупателя: 700 − 2 − 500 − 15 − 50 = 133 ₽ → 13,3 %.
+eq('с 01.12: скидка Ozon больше ставки → выручка = цена покупателя', marginAtDiscount({ ...inp, spp: 30 }, 0), 13.3);
 eq('маржа без скидки', marginAtDiscount(inp, 0), 23.5);
 eq('маржа при −10 % (цена ЛК 900)', marginAtDiscount(inp, 10), 17.3);
 const lim = maxPctForMargin(inp, 10)!;

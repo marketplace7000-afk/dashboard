@@ -26,14 +26,8 @@ function body(req: VercelRequest): any {
 async function fillShowcaseParams(marketplace: Marketplace, cabinet?: unknown): Promise<Record<string, unknown>> {
   const params: Record<string, unknown> = { marketplace };
   try {
-    // WB Global (китайский кабинет, 04.11.2026): карточки товаров в наличии —
-    // агент снимает зачёркнутую цену и цену покупателя, сервер считает курс WB.
-    if (marketplace === 'wb' && cabinet === 'global') {
-      const { wbGlobalShowcaseSkus } = await import('./wbGlobal');
-      params.cabinet = 'global';
-      params.skus = await wbGlobalShowcaseSkus();
-      return params;
-    }
+    // WB Global отключён 05.12.2026: старое задание (если осталось) не снимает ничего.
+    if (marketplace === 'wb' && cabinet === 'global') return { marketplace, cabinet: 'global', skus: [] };
     if (marketplace === 'wb') {
       const { cacheGet, makeUpstreamCacheKey } = await import('./cache');
       const key = makeUpstreamCacheKey('wb:discounts', 'GET', 'api/v2/list/goods/filter', '?limit=1000', undefined);

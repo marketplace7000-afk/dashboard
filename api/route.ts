@@ -252,6 +252,14 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
     return handleAgentsPanel(req, res, rest);
   }
 
+  // ─── /api/timeslots/* — «Таймслоты» (05.12.2026): задания ловцу слотов поставки (api/_lib/timeslots.ts).
+  // Доступ — галочка раздела «Таймслоты» (permissions.ts), и чтение, и запись.
+  if (section === 'timeslots') {
+    const { handleTimeslots } = await import('./_lib/timeslots');
+    const u = authUser(req);
+    return handleTimeslots(req, res, rest, u.name || u.login || 'владелец');
+  }
+
   // ─── /api/reviews/* — раздел «Отзывы и вопросы» (агент 2, ТЗ-агент-отзывы v0.5).
   if (section === 'reviews') {
     const { handleReviews } = await import('./_lib/reviews');

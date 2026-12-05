@@ -45,6 +45,8 @@ function writeSections(section: string, sub: string): Section[] | null | 'owner'
       return ['plan'];
     case 'agents':
       return ['collectors'];
+    case 'timeslots':
+      return ['timeslots'];
     case 'reviews': case 'wb-answer':
       return ['reviews', 'chats'];
     case 'wb': case 'ozon': case 'ozon-perf':
@@ -59,6 +61,8 @@ function readSections(section: string): Section[] | null {
   switch (section) {
     case 'reviews': return ['reviews', 'chats', 'collectors'];
     case 'agents': return ['collectors'];
+    // «Таймслоты» (05.12.2026): задания на ловлю слотов — видны только с галочкой.
+    case 'timeslots': return ['timeslots'];
     default: return null;
   }
 }

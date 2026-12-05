@@ -1,0 +1,63 @@
+/* Раздел «Таймслоты» (05.12.2026) — src/pages/Timeslots.tsx. Префикс .ts-. */
+.ts { display: flex; flex-direction: column; gap: 16px; font-size: var(--sa-cap); }
+.ts .card h2 { display: flex; align-items: baseline; gap: 8px; }
+.ts .r { text-align: right; }
+.ts-h-count { font-size: var(--sa-cap); font-weight: 400; }
+.ts-sub { margin: -4px 0 12px; }
+.ts-ml { margin-left: 8px; }
+.ts-bad { color: var(--bad); }
+.ts-wrap { min-width: 0; overflow-wrap: anywhere; }
+.ts-nowrap { white-space: nowrap; }
+.ts-alert { display: flex; align-items: center; gap: 8px; padding: 10px 14px; border-radius: var(--sa-r-s); background: rgba(217,119,6,.10); color: var(--warn); }
+
+/* Агент */
+.ts-agent { display: flex; justify-content: space-between; align-items: center; gap: 16px; flex-wrap: wrap; }
+.ts-agent--down { border-color: rgba(220,38,38,.35); background: rgba(220,38,38,.04); }
+.ts-agent-title { display: flex; align-items: center; gap: 10px; font-size: var(--sa-em); font-weight: 600; }
+.ts-dot { width: 12px; height: 12px; border-radius: 50%; flex-shrink: 0; }
+.ts-dot--on { background: var(--good); box-shadow: 0 0 0 4px rgba(22,163,74,.15); }
+.ts-dot--off { background: var(--bad); box-shadow: 0 0 0 4px rgba(220,38,38,.15); }
+.ts-stopall { margin-top: 6px; color: var(--bad); font-weight: 500; }
+
+/* Задание */
+.ts-hunt { border: 1px solid var(--border); border-radius: var(--sa-r-m); padding: 16px 18px; margin-top: 12px; display: flex; flex-direction: column; gap: 10px; }
+.ts-hunt--compact { padding: 12px 16px; }
+.ts-hunt-head { display: flex; justify-content: space-between; gap: 16px; flex-wrap: wrap; }
+.ts-hunt-head > div:first-child { min-width: 0; flex: 1 1 420px; display: flex; flex-direction: column; gap: 3px; }
+.ts-hunt-title { font-size: var(--sa-body); font-weight: 600; display: flex; flex-wrap: wrap; align-items: center; gap: 4px; }
+.ts-hunt-btns { display: flex; gap: 8px; align-items: flex-start; flex-wrap: wrap; }
+.ts-result { padding: 10px 14px; border-radius: var(--sa-r-s); background: rgba(22,163,74,.08); color: var(--text); }
+.ts-stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 10px; }
+.ts-stat { background: var(--bg-2); border-radius: var(--sa-r-s); padding: 10px 12px; min-width: 0; }
+.ts-stat-v { font-size: var(--sa-em); font-weight: 600; font-variant-numeric: tabular-nums; }
+.ts-log-btn { align-self: flex-start; }
+.ts-log { max-height: 320px; overflow: auto; border: 1px solid var(--border); border-radius: var(--sa-r-s); padding: 8px 12px; }
+.ts-log-row { padding: 3px 0; overflow-wrap: anywhere; }
+.ts-log--warn { color: var(--warn); }
+.ts-log--error { color: var(--bad); }
+
+/* Таблицы */
+.ts-scroll { overflow-x: auto; }
+.ts-table { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; }
+.ts-table th { text-align: left; font-weight: 500; color: var(--muted); padding: 8px 10px; border-bottom: 1px solid var(--border); white-space: nowrap; }
+.ts-table td { padding: 8px 10px; border-bottom: 1px solid var(--border); vertical-align: top; }
+.ts-matrix td.ts-open { background: rgba(22,163,74,.12); color: var(--good); font-weight: 600; }
+.ts-matrix td.ts-closed { color: var(--muted); font-size: var(--sa-small); max-width: 260px; overflow-wrap: anywhere; }
+
+/* Форма */
+.ts-form { border: 1px solid var(--accent-soft); background: var(--bg-2); border-radius: var(--sa-r-m); padding: 16px; display: flex; flex-direction: column; gap: 10px; }
+.ts-form-grid { display: grid; grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr); gap: 20px; }
+@media (max-width: 900px) { .ts-form-grid { grid-template-columns: 1fr; } }
+.ts-form-label { font-weight: 600; margin: 8px 0 6px; }
+.ts-point { display: flex; align-items: center; gap: 6px; padding: 3px 0; }
+.ts-point-n { width: 24px; text-align: center; color: var(--muted); }
+.ts-point-name { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.ts-point-add { display: flex; gap: 8px; margin-top: 6px; }
+.ts-point-add .input { flex: 1; min-width: 0; }
+.ts-check { display: flex; align-items: center; gap: 8px; padding: 3px 0; cursor: pointer; }
+.ts-dates { display: flex; gap: 12px; flex-wrap: wrap; }
+.ts-dates label { display: flex; align-items: center; gap: 6px; }
+.ts-budget { display: flex; flex-direction: column; gap: 6px; }
+.ts-budget label { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.ts-budget label .input.ts-pp { width: 90px; flex: none; text-align: right; }
+.ts-form-btns { display: flex; gap: 10px; }

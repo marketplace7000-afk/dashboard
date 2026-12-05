@@ -4,9 +4,10 @@ import {
   GaugeIcon, TagIcon, ChatCircleTextIcon, PaperPlaneTiltIcon,
   GearIcon,
   CaretRightIcon, MegaphoneIcon,
-  ListIcon, RobotIcon, ChatsCircleIcon, PulseIcon, CalendarCheckIcon, BinocularsIcon, WarehouseIcon, UsersThreeIcon, PackageIcon, PushPinIcon, WalletIcon, TargetIcon, ShoppingCartIcon
+  ListIcon, RobotIcon, ChatsCircleIcon, PulseIcon, CalendarCheckIcon, BinocularsIcon, WarehouseIcon, UsersThreeIcon, PackageIcon, PushPinIcon, WalletIcon, TargetIcon, ShoppingCartIcon, CalendarPlusIcon
 } from '@phosphor-icons/react';
 import { AgentHosts } from './pages/AgentHosts';
+import { Timeslots } from './pages/Timeslots';
 import { Login } from './pages/Login';
 import { Dashboard } from './pages/Dashboard';
 import { Prices } from './pages/Prices';
@@ -37,7 +38,7 @@ import { ErrorBoundary } from './components/ErrorBoundary';
 // закрыт (api/_lib/sklad/archive.ts). Вернуть — false здесь и SKLAD_ENABLED=1 на сервере.
 const SKLAD_ARCHIVED = true;
 
-type Page = 'dashboard' | 'access' | 'sklad' | 'prices' | 'rnp' | 'actions' | 'plan' | 'fbo' | 'reviews' | 'chats' | 'ads' | 'competitors' | 'cards' | 'finance' | 'purchase' | 'collectors' | 'settings';
+type Page = 'dashboard' | 'access' | 'sklad' | 'prices' | 'rnp' | 'actions' | 'plan' | 'fbo' | 'reviews' | 'chats' | 'ads' | 'competitors' | 'cards' | 'finance' | 'purchase' | 'collectors' | 'timeslots' | 'settings';
 
 // 25.09.2026: разделы «Прогноз закупок», «Маржинальность», «Распределение»,
 // «ROI и алерты», «BI и финансы», «База знаний», «Себестоимость» удалены по
@@ -76,6 +77,8 @@ const NAV_AFTER_PROCUREMENT: { key: Page; Icon: any; label: string }[] = [
   { key: 'finance',     Icon: WalletIcon,          label: 'Финансы' },
   // 19.11.2026: что, сколько и когда заказать в Китае — только владелец, галочки в «Доступах» нет.
   { key: 'purchase',    Icon: ShoppingCartIcon,    label: 'Закупки' },
+  // 05.12.2026: задания агенту на ловлю слотов поставки WB (потом Ozon) — по галочке «Таймслоты» в «Доступах».
+  { key: 'timeslots',   Icon: CalendarPlusIcon,    label: 'Таймслоты' },
 ];
 const NAV_CONFIG: { key: Page; Icon: any; label: string }[] = [
   // «Сборщики» — сеть агентов на ПК (ТЗ «Сеть агентов»): очередь, живой ход
@@ -104,6 +107,7 @@ const TITLES: Record<Page, string> = {
   finance: 'Финансы · платёжный календарь',
   purchase: 'Закупки · что и когда заказать',
   collectors: 'Сборщики · агенты на ПК',
+  timeslots: 'Таймслоты · ловля слотов поставки',
   settings: 'Настройки',
 };
 
@@ -267,6 +271,7 @@ export function App() {
           {view === 'purchase' && <Purchase />}
           {view === 'settings' && <Settings />}
           {view === 'collectors' && <AgentHosts />}
+          {view === 'timeslots' && <Timeslots />}
           {view === 'access' && <Access />}
           {view === null && <div className="card muted">Для вашей учётной записи сейчас нет доступных разделов.</div>}
           </ErrorBoundary>

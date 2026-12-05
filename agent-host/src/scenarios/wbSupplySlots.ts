@@ -41,6 +41,13 @@ export type SlotHuntParams = {
   poll_sec: number;
   /** Сколько часов ловить, потом сдаться. */
   max_hours: number;
+  /** Штук по артикулу (задание с сайта) — сверяются вместе с общим количеством. */
+  expect_by_article?: Record<string, number>;
+  /** Окно дат отгрузки YYYY-MM-DD (задание с сайта). */
+  date_from?: string | null;
+  date_to?: string | null;
+  /** Сколько можно доплатить за приёмку на всю поставку, ₽ (0 — только бесплатная). */
+  max_extra_rub?: number;
 };
 
 export const DEFAULT_SLOT_PARAMS: SlotHuntParams = {
@@ -59,10 +66,12 @@ export type SlotReporter = {
   warn(msg: string, data?: unknown): Promise<void>;
   /** true — пора остановиться (отменили из панели). */
   cancelled(): Promise<boolean>;
+  /** Перед нажатием «Создать поставку»: false — задание поставили на паузу или отменили. */
+  canCreate?(): Promise<boolean>;
 };
 
 export type SlotHuntResult =
-  | { ok: true; created: boolean; point: string; type: SlotType; date: string; qty: number; supply_number: string | null; note: string }
+  | { ok: true; created: boolean; point: string; type: SlotType; date: string; qty: number; supply_number: string | null; note: string; extra_rub?: number }
   | { ok: false; reason: string; stop_reason: 'error' | 'captcha' | 'login' | 'unknown_screen' | 'paid' | 'draft_mismatch' | 'timeout' | 'cancelled' };
 
 const BASE = 'https://seller.wildberries.ru/supplies-management';
@@ -85,7 +94,7 @@ const sleep = (ms: number) => new Promise<void>(r => setTimeout(r, ms));
 const norm = (s: string) => s.replace(/\s+/g, ' ').trim();
 
 /** Снимок экрана и текста страницы в logs/slots — чтобы разобрать любой непонятный шаг. */
-async function snapshot(page: Page, tag: string): Promise<string> {
+export async function snapshot(page: Page, tag: string): Promise<string> {
   mkdirSync(LOG_DIR, { recursive: true });
   const base = join(LOG_DIR, `${new Date().toISOString().replace(/[:.]/g, '-')}-${tag}`);
   try { await page.screenshot({ path: `${base}.png`, fullPage: true }); } catch { /* экран не снят — текст всё равно пишем */ }
@@ -98,13 +107,13 @@ async function snapshot(page: Page, tag: string): Promise<string> {
   return base;
 }
 
-function looksLikeChallenge(url: string, text: string): boolean {
+export function looksLikeChallenge(url: string, text: string): boolean {
   const t = text.slice(0, 4000).toLowerCase();
   return /captcha|challenge/.test(url.toLowerCase()) || t.includes('вы не робот') || t.includes('доступ ограничен');
 }
-const isLogin = (url: string) => url.includes('seller-auth.wildberries.ru') || url.includes('/login');
+export const isLogin = (url: string) => url.includes('seller-auth.wildberries.ru') || url.includes('/login');
 
-async function bodyText(page: Page): Promise<string> {
+export async function bodyText(page: Page): Promise<string> {
   return page.evaluate(() => document.body?.innerText ?? '').catch(() => '');
 }
 
@@ -135,29 +144,47 @@ async function clickButton(page: Page, name: RegExp): Promise<boolean> {
   return false;
 }
 
-/** Проверка черновика по самому кабинету: количество и артикулы. */
-async function checkDraft(page: Page, draftId: string, p: SlotHuntParams): Promise<string | null> {
+export type DraftItem = { barcode: string; qty: number; article: string; subject?: string };
+
+/**
+ * Состав черновика со страницы кабинета. Строка таблицы: баркод → количество → предмет → артикул продавца
+ * → бренд → размер → цвет (видели 05.12). null — нет входа в кабинет.
+ */
+export async function readDraftItems(page: Page, draftId: string): Promise<DraftItem[] | null> {
   await page.goto(`${BASE}/drafts/draft-detail?draftNumber=${draftId}`, { waitUntil: 'domcontentloaded', timeout: 60_000 });
-  await sleep(5000);
-  const t = await bodyText(page);
-  if (isLogin(page.url())) return 'LOGIN';
-  // Строка таблицы: баркод → количество → предмет → артикул продавца.
-  const lines = t.split('\n').map(norm).filter(Boolean);
-  let total = 0;
-  const seen: string[] = [];
+  // Таблица грузится не сразу (после холодного старта Chrome — до минуты): ждём строку с баркодом.
+  for (let i = 0; i < 30; i++) {
+    await sleep(1000);
+    if (isLogin(page.url())) return null;
+    if (/\n\s*\d{12,14}\s*\n\s*\d+\s*\n/.test(await bodyText(page))) break;
+  }
+  if (isLogin(page.url())) return null;
+  const lines = (await bodyText(page)).split('\n').map(norm).filter(Boolean);
+  const items: DraftItem[] = [];
   for (let i = 0; i < lines.length; i++) {
     if (/^\d{12,14}$/.test(lines[i]) && /^\d+$/.test(lines[i + 1] ?? '')) {
-      const qty = Number(lines[i + 1]);
-      const art = lines.slice(i + 2, i + 6).find(x => p.expect_articles.includes(x) || /^[A-Z0-9][A-Z0-9\-_.]{3,}$/.test(x));
-      total += qty;
-      if (art) seen.push(art);
+      const article = lines[i + 3] ?? '';
+      if (article && !/^\d{12,14}$/.test(article)) items.push({ barcode: lines[i], qty: Number(lines[i + 1]), subject: lines[i + 2], article });
     }
   }
-  const missing = p.expect_articles.filter(a => !seen.includes(a));
-  const extra = seen.filter(a => !p.expect_articles.includes(a));
-  if (total !== p.expect_qty || missing.length || extra.length) {
+  return items;
+}
+
+/** Проверка черновика по самому кабинету: количество, артикулы и (если задано) штук по артикулу. */
+export async function checkDraft(page: Page, draftId: string, p: SlotHuntParams): Promise<string | null> {
+  const items = await readDraftItems(page, draftId);
+  if (items === null) return 'LOGIN';
+  const total = items.reduce((a, i) => a + i.qty, 0);
+  const by = new Map<string, number>();
+  for (const i of items) by.set(i.article.toUpperCase(), (by.get(i.article.toUpperCase()) ?? 0) + i.qty);
+  const seen = [...by.keys()];
+  const want = p.expect_articles.map(a => a.toUpperCase());
+  const missing = want.filter(a => !by.has(a));
+  const extra = seen.filter(a => !want.includes(a));
+  const qtyDiff = Object.entries(p.expect_by_article ?? {}).filter(([a, q]) => (by.get(a.toUpperCase()) ?? 0) !== q).map(([a, q]) => `${a}: ${by.get(a.toUpperCase()) ?? 0} шт вместо ${q}`);
+  if (total !== p.expect_qty || missing.length || extra.length || qtyDiff.length) {
     return `черновик не совпадает: всего ${total} шт (ждали ${p.expect_qty}), артикулы ${seen.join(', ') || '—'}` +
-      (missing.length ? `; нет ${missing.join(', ')}` : '') + (extra.length ? `; лишние ${extra.join(', ')}` : '');
+      (missing.length ? `; нет ${missing.join(', ')}` : '') + (extra.length ? `; лишние ${extra.join(', ')}` : '') + (qtyDiff.length ? `; ${qtyDiff.join('; ')}` : '');
   }
   return null;
 }
@@ -182,7 +209,7 @@ async function resolveDraftId(page: Page, p: SlotHuntParams): Promise<string | n
  * собрать ответы listPoints/getPoints. Возвращает разрешённые пункты, которые
  * кабинет считает доступными (в порядке приоритета).
  */
-async function scanType(page: Page, draftId: string, type: SlotType, p: SlotHuntParams): Promise<{ open: Point[]; seen: Map<string, Point> }> {
+export async function scanType(page: Page, draftId: string, type: SlotType, p: SlotHuntParams): Promise<{ open: Point[]; seen: Map<string, Point> }> {
   const seen = new Map<string, Point>();
   const onResp = async (r: Response) => {
     if (!/mapPickup\/(listPoints|getPoints)/.test(r.url())) return;
@@ -325,7 +352,37 @@ function paidOrWarning(text: string): string | null {
  * календаря 04.12 увидеть не удалось (свободных слотов не было) — поэтому
  * ищем по признакам и обязательно снимаем экран для разбора.
  */
-async function pickDate(page: Page): Promise<{ ok: true; date: string } | { ok: false; why: string; paid?: boolean }> {
+const MONTHS = ['января', 'февраля', 'марта', 'апреля', 'мая', 'июня', 'июля', 'августа', 'сентября', 'октября', 'ноября', 'декабря'];
+
+/** «18 декабря, пт» → 2026-12-18 (год — ближайший к сегодняшнему дню: календарь WB идёт через Новый год). */
+export function parseCalDate(text: string, now = new Date()): string | null {
+  const m = text.match(/(\d{1,2})\s+([а-яё]+)/i);
+  const mi = m ? MONTHS.indexOf(m[2].toLowerCase()) : -1;
+  if (!m || mi < 0) return null;
+  let best: Date | null = null;
+  for (const y of [now.getFullYear() - 1, now.getFullYear(), now.getFullYear() + 1]) {
+    const d = new Date(Date.UTC(y, mi, Number(m[1])));
+    if (!best || Math.abs(d.getTime() - now.getTime()) < Math.abs(best.getTime() - now.getTime())) best = d;
+  }
+  return best!.toISOString().slice(0, 10);
+}
+
+/**
+ * Стоимость приёмки из ячейки календаря: «Обработка товаров Бесплатно Доставка 170% Хранение 170%» → 0;
+ * «Обработка товаров ✽ 12 345 ₽ …» → 12345; коэффициент без суммы («×2») → NaN (сумма неизвестна — не берём).
+ * Платную ячейку вживую ещё не видели (05.12) — разбор по подписи WB «✽ — предварительная стоимость обработки».
+ */
+export function acceptanceRub(cost: string): number {
+  const seg = cost.split(/Доставка|Хранение/i)[0] ?? cost;
+  if (/бесплатно/i.test(seg) || /[×x]\s?0(?![.,]\d)/i.test(seg)) return 0;
+  const rubM = seg.match(/(\d[\d\s ]*)\s*₽/);
+  if (rubM) return Number(rubM[1].replace(/[\s ]/g, ''));
+  if (/[×x]\s?\d/i.test(seg)) return NaN;
+  // Есть какие-то цифры без «₽» — сумму не понимаем, не берём. Пусто — бесплатная приёмка без подписи.
+  return /\d/.test(seg.replace(/Обработка товаров/i, '')) ? NaN : 0;
+}
+
+async function pickDate(page: Page, p: SlotHuntParams): Promise<{ ok: true; date: string; extraRub: number } | { ok: false; why: string; paid?: boolean }> {
   // Разметка, увиденная 04.12 23:39: <td data-testid="calendar-cell-R-C" class="Calendar-cell… Calendar-cell--is-disabled…">
   //   [calendar-cell-date-R-C] «5 декабря, сб»  [calendar-cell-amount-cost-R-C] «Пока недоступно» | коэффициент.
   // Календарь рисуется не сразу — ждём ячейки до 8 с.
@@ -338,12 +395,28 @@ async function pickDate(page: Page): Promise<{ ok: true; date: string } | { ok: 
       cost: ((td.querySelector('[data-testid^="calendar-cell-amount"]') as HTMLElement | null)?.innerText || td.innerText).replace(/\s+/g, ' ').trim(),
     })));
   if (cells.length) {
-    const avail = cells.filter(c => !c.disabled && c.date && !/недоступно/i.test(c.cost));
+    const avail = cells.filter(c => !c.disabled && c.date && !/недоступно/i.test(c.cost))
+      .map(c => ({ ...c, iso: parseCalDate(c.date), rub: acceptanceRub(c.cost) }));
     if (!avail.length) { await snapshot(page, 'date-step'); return { ok: false, why: 'на шаге даты все даты «Пока недоступно» — слот ушёл раньше' }; }
-    // Платная приёмка — коэффициент ×1 и выше. Берём только бесплатные (×0 / «Бесплатно» / без коэффициента).
-    const free = avail.filter(c => !/[×x]\s?[1-9]/i.test(c.cost));
-    if (!free.length) { await snapshot(page, 'date-paid'); return { ok: false, why: `доступны только даты с платной приёмкой: ${avail.slice(0, 5).map(c => `${c.date} ${c.cost}`).join('; ')}`, paid: true }; }
-    const best = free.find(c => /бесплатно|[×x]\s?0(?![.,]\d)/i.test(c.cost)) ?? free[0];
+    // Окно дат из задания.
+    const inWindow = avail.filter(c => !c.iso || ((!p.date_from || c.iso >= p.date_from) && (!p.date_to || c.iso <= p.date_to)));
+    if (!inWindow.length) {
+      await snapshot(page, 'date-window');
+      return { ok: false, why: `свободны только даты вне окна задания: ${avail.slice(0, 5).map(c => c.date).join('; ')}` };
+    }
+    // Приёмка: бесплатная или не дороже лимита задания (п.п. маржи → ₽ считает сайт).
+    const limit = Math.max(0, p.max_extra_rub ?? 0);
+    const fits = inWindow.filter(c => Number.isFinite(c.rub) && c.rub <= limit);
+    if (!fits.length) {
+      await snapshot(page, 'date-paid');
+      return {
+        ok: false, paid: true,
+        why: `доступны только даты с платной приёмкой дороже лимита ${limit.toLocaleString('ru-RU')} ₽: ` +
+          inWindow.slice(0, 5).map(c => `${c.date} — ${Number.isFinite(c.rub) ? `${c.rub.toLocaleString('ru-RU')} ₽` : c.cost}`).join('; '),
+      };
+    }
+    // Самая ранняя подходящая дата; в один день — самая дешёвая.
+    const best = [...fits].sort((a, b) => String(a.iso).localeCompare(String(b.iso)) || a.rub - b.rub)[0];
     // Нажатие на ячейку только показывает кнопку «Выбрать» внутри неё (05.12 09:46 на этом встали):
     // <button data-testid="calendar-cell-choose-date-R-C-button-secondary">Выбрать</button>.
     const rc = best.id.replace('calendar-cell-', '');
@@ -359,7 +432,7 @@ async function pickDate(page: Page): Promise<{ ok: true; date: string } | { ok: 
     }
     await sleep(1000);
     await snapshot(page, 'date-chosen'); // разметку следующих шагов ещё не видели — снимок для разбора
-    return { ok: true, date: `${best.date} (${best.cost})` };
+    return { ok: true, date: `${best.date} (${best.cost})`, extraRub: best.rub };
   }
   // Запасной путь — если WB поменял календарь.
   await snapshot(page, 'date-step');
@@ -386,24 +459,25 @@ async function pickDate(page: Page): Promise<{ ok: true; date: string } | { ok: 
     return { ok: false, why: `не смог нажать на дату «${target.text}»` };
   }
   await sleep(1500);
-  return { ok: true, date: target.text };
+  return { ok: true, date: target.text, extraRub: 0 };
 }
 
 /** Финальная проверка перед «Создать поставку» — по тексту страницы. */
-function finalCheck(text: string, point: string, type: SlotType, p: SlotHuntParams): string | null {
+function finalCheck(text: string, point: string, type: SlotType, p: SlotHuntParams, paidAllowed = false): string | null {
   const t = norm(text);
   const problems: string[] = [];
   if (!t.includes(point)) problems.push(`на странице нет пункта «${point}»`);
   if (!t.includes(type)) problems.push(`на странице нет типа «${type}»`);
   if (!t.includes(String(p.expect_qty))) problems.push(`на странице нет количества ${p.expect_qty}`);
   for (const a of p.expect_articles) if (!t.includes(a)) problems.push(`нет артикула ${a}`);
-  const paid = paidOrWarning(text);
+  // Платную приёмку в пределах лимита задания уже одобрили на шаге даты.
+  const paid = paidAllowed ? null : paidOrWarning(text);
   if (paid) problems.push(paid);
   return problems.length ? problems.join('; ') : null;
 }
 
 /** Пройти мастер для найденного пункта. */
-async function book(page: Page, draftId: string, type: SlotType, point: string, p: SlotHuntParams, rep: SlotReporter): Promise<SlotHuntResult | null> {
+export async function book(page: Page, draftId: string, type: SlotType, point: string, p: SlotHuntParams, rep: SlotReporter): Promise<SlotHuntResult | null> {
   // Карта уже открыта после scanType: найти карточку пункта, «Выбрать», «Подтвердить».
   if (!(await openPointCard(page, point))) { await rep.warn(`карточку «${point}» в списке не нашёл — попробую в следующий раз`); return null; }
   await sleep(400);
@@ -424,20 +498,22 @@ async function book(page: Page, draftId: string, type: SlotType, point: string, 
   await page.waitForURL(/choose-date/, { timeout: 10_000 }).catch(() => {});
 
   // Шаг «Дата поставки».
-  const d = await pickDate(page);
+  const d = await pickDate(page, p);
   if (!d.ok) {
-    if (d.paid) return { ok: false, reason: d.why, stop_reason: 'paid' };
+    // Задание с сайта (есть лимит доплаты): платные даты дороже лимита — не стоп, а «ловим дальше».
+    if (d.paid && p.max_extra_rub === undefined) return { ok: false, reason: d.why, stop_reason: 'paid' };
     await rep.warn(d.why);
     return null;
   }
-  await rep.info(`выбрал дату: ${d.date}`);
+  await rep.info(`выбрал дату: ${d.date}${d.extraRub ? ` · доплата за приёмку ${d.extraRub.toLocaleString('ru-RU')} ₽ (лимит ${(p.max_extra_rub ?? 0).toLocaleString('ru-RU')} ₽)` : ''}`);
+  const paidAllowed = d.extraRub > 0;
 
   // Дальше — до страницы с «Создать поставку» (не больше 3 шагов).
   for (let i = 0; i < 4; i++) {
     const createBtn = page.getByRole('button', { name: /Создать поставку/ });
     if (await createBtn.count() && await createBtn.last().isVisible().catch(() => false)) break;
     const txt = await bodyText(page);
-    const paid = paidOrWarning(txt);
+    const paid = paidAllowed ? null : paidOrWarning(txt);
     if (paid) { await snapshot(page, 'paid'); return { ok: false, reason: paid, stop_reason: 'paid' }; }
     if (!(await clickButton(page, /Дальше/))) break;
     // Ждём кнопку «Создать поставку» или следующий экран, а не фиксированные 3,5 с.
@@ -450,12 +526,16 @@ async function book(page: Page, draftId: string, type: SlotType, point: string, 
   }
   const finalText = await bodyText(page);
   const shot = await snapshot(page, 'before-create');
-  const problem = finalCheck(finalText, point, type, p);
+  const problem = finalCheck(finalText, point, type, p, paidAllowed);
   if (problem) return { ok: false, reason: `финальная проверка не прошла: ${problem} (снимок ${shot})`, stop_reason: 'unknown_screen' };
 
   if (p.mode !== 'book') {
-    return { ok: true, created: false, point, type, date: d.date, qty: p.expect_qty, supply_number: null,
-      note: `ПРОБНЫЙ режим: всё готово к «Создать поставку», кнопку не нажимал (снимок ${shot})` };
+    return { ok: true, created: false, point, type, date: d.date, qty: p.expect_qty, supply_number: null, extra_rub: d.extraRub,
+      note: `всё готово к «Создать поставку», кнопку не нажимал (снимок ${shot})` };
+  }
+  // Последняя проверка перед необратимым шагом: менеджер мог поставить паузу или отменить задание.
+  if (rep.canCreate && !(await rep.canCreate())) {
+    return { ok: false, reason: 'задание поставили на паузу или отменили — «Создать поставку» не нажимал', stop_reason: 'cancelled' };
   }
   if (!(await createBtn.last().isEnabled())) return { ok: false, reason: 'кнопка «Создать поставку» неактивна', stop_reason: 'unknown_screen' };
   await createBtn.last().click({ timeout: 10_000 });
@@ -466,7 +546,7 @@ async function book(page: Page, draftId: string, type: SlotType, point: string, 
   if (/ошибк|не удалось|попробуйте позже/i.test(after) && !num) {
     return { ok: false, reason: `после «Создать поставку» кабинет показал ошибку (снимок ${done})`, stop_reason: 'error' };
   }
-  return { ok: true, created: true, point, type, date: d.date, qty: p.expect_qty, supply_number: num, note: `снимок ${done}` };
+  return { ok: true, created: true, point, type, date: d.date, qty: p.expect_qty, supply_number: num, extra_rub: d.extraRub, note: `снимок ${done}` };
 }
 
 /** Главный цикл ловца. Страница — вкладка Chrome агента с входом в кабинет WB. */

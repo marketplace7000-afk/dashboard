@@ -84,6 +84,20 @@ export async function handleAgentApi(req: VercelRequest, res: VercelResponse, re
     return;
   }
 
+  // «Таймслоты» (05.12.2026): ловец слотов на Mac — черновики, задания, отчёты. См. api/_lib/timeslots.ts.
+  if (what === 'ts-sync' || what === 'ts-poll' || what === 'ts-report') {
+    try {
+      const ts = await import('./timeslots');
+      if (what === 'ts-sync') res.status(200).json({ ok: true, ...ts.syncDrafts(b?.mp === 'ozon' ? 'ozon' : 'wb', Array.isArray(b?.drafts) ? b.drafts : [], !!b?.complete) });
+      else if (what === 'ts-poll') res.status(200).json({ ok: true, ...ts.agentPoll(String(b?.name || 'unknown'), String(b?.version || '')) });
+      else res.status(200).json(ts.agentReport(b));
+    } catch (e) {
+      console.warn(`[timeslots] ${what}:`, (e as Error).message);
+      res.status(500).json({ ok: false, error: (e as Error).message });
+    }
+    return;
+  }
+
   // Отзывы Ozon из кабинета (сценарий ozon_reviews) → раздел «Отзывы и вопросы».
   if (what === 'reviews-ingest') {
     const { ingestOzonReviews } = await import('./reviews/collect');

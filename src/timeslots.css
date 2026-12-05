@@ -1,63 +1,116 @@
-/* Раздел «Таймслоты» (05.12.2026) — src/pages/Timeslots.tsx. Префикс .ts-. */
-.ts { display: flex; flex-direction: column; gap: 16px; font-size: var(--sa-cap); }
-.ts .card h2 { display: flex; align-items: baseline; gap: 8px; }
-.ts .r { text-align: right; }
-.ts-h-count { font-size: var(--sa-cap); font-weight: 400; }
-.ts-sub { margin: -4px 0 12px; }
-.ts-ml { margin-left: 8px; }
+/* Раздел «Таймслоты» (05.12.2026, вид по образцу «Закупок» — 06.12). Корень — .sa.ts (стиль А). Префикс .ts-. */
+.ts { display: flex; flex-direction: column; gap: 16px; }
+.ts .card h2 { display: flex; align-items: baseline; flex-wrap: wrap; gap: 10px; }
+.ts-h-count { font-size: var(--sa-cap); font-weight: 400; color: var(--muted); }
+.ts-sub { margin: -4px 0 14px; color: var(--muted); line-height: 1.5; }
 .ts-bad { color: var(--bad); }
-.ts-wrap { min-width: 0; overflow-wrap: anywhere; }
-.ts-nowrap { white-space: nowrap; }
-.ts-alert { display: flex; align-items: center; gap: 8px; padding: 10px 14px; border-radius: var(--sa-r-s); background: rgba(217,119,6,.10); color: var(--warn); }
+.ts-alert { display: flex; align-items: center; gap: 8px; padding: 12px 16px; border-radius: var(--sa-r-s); background: rgba(217,119,6,.10); color: var(--warn); }
+.ts-empty { color: var(--muted); padding: 6px 0; }
+
+/* Плашка статуса: всегда одной строкой, текст по центру. */
+.sa .ts .ts-chip { display: inline-flex; align-items: center; justify-content: center; gap: 7px; white-space: nowrap; font-size: var(--sa-cap); font-weight: 500; padding: 4px 12px; border-radius: 999px; line-height: 1.3; }
+.ts-chip-dot { width: 8px; height: 8px; border-radius: 50%; background: currentColor; flex-shrink: 0; }
 
 /* Агент */
 .ts-agent { display: flex; justify-content: space-between; align-items: center; gap: 16px; flex-wrap: wrap; }
-.ts-agent--down { border-color: rgba(220,38,38,.35); background: rgba(220,38,38,.04); }
+.sa .ts-agent--down { border-color: var(--bad); }
 .ts-agent-title { display: flex; align-items: center; gap: 10px; font-size: var(--sa-em); font-weight: 600; }
+.ts-agent-sub { color: var(--muted); margin-top: 2px; }
 .ts-dot { width: 12px; height: 12px; border-radius: 50%; flex-shrink: 0; }
 .ts-dot--on { background: var(--good); box-shadow: 0 0 0 4px rgba(22,163,74,.15); }
 .ts-dot--off { background: var(--bad); box-shadow: 0 0 0 4px rgba(220,38,38,.15); }
 .ts-stopall { margin-top: 6px; color: var(--bad); font-weight: 500; }
+.sa .ts .btn-stop { color: var(--bad); }
 
 /* Задание */
-.ts-hunt { border: 1px solid var(--border); border-radius: var(--sa-r-m); padding: 16px 18px; margin-top: 12px; display: flex; flex-direction: column; gap: 10px; }
-.ts-hunt--compact { padding: 12px 16px; }
-.ts-hunt-head { display: flex; justify-content: space-between; gap: 16px; flex-wrap: wrap; }
-.ts-hunt-head > div:first-child { min-width: 0; flex: 1 1 420px; display: flex; flex-direction: column; gap: 3px; }
-.ts-hunt-title { font-size: var(--sa-body); font-weight: 600; display: flex; flex-wrap: wrap; align-items: center; gap: 4px; }
-.ts-hunt-btns { display: flex; gap: 8px; align-items: flex-start; flex-wrap: wrap; }
-.ts-result { padding: 10px 14px; border-radius: var(--sa-r-s); background: rgba(22,163,74,.08); color: var(--text); }
-.ts-stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 10px; }
-.ts-stat { background: var(--bg-2); border-radius: var(--sa-r-s); padding: 10px 12px; min-width: 0; }
-.ts-stat-v { font-size: var(--sa-em); font-weight: 600; font-variant-numeric: tabular-nums; }
-.ts-log-btn { align-self: flex-start; }
-.ts-log { max-height: 320px; overflow: auto; border: 1px solid var(--border); border-radius: var(--sa-r-s); padding: 8px 12px; }
-.ts-log-row { padding: 3px 0; overflow-wrap: anywhere; }
-.ts-log--warn { color: var(--warn); }
-.ts-log--error { color: var(--bad); }
+.ts-hunt { border: 1px solid var(--border); border-radius: var(--sa-r-m); padding: 18px 20px; display: flex; flex-direction: column; gap: 14px; }
+.ts-hunt + .ts-hunt { margin-top: 12px; }
+.ts-hunt-head { display: flex; justify-content: space-between; align-items: center; gap: 12px 16px; flex-wrap: wrap; }
+.ts-hunt-title { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; font-size: var(--sa-em); font-weight: 600; min-width: 0; }
+.ts-hunt-btns { display: flex; gap: 8px; flex-wrap: wrap; }
+.sa .ts-hunt-btns .btn { min-width: 132px; justify-content: center; }
+.ts-note { padding: 10px 14px; border-radius: var(--sa-r-s); background: var(--bg-2); }
+.ts-note--bad { background: rgba(220,38,38,.07); color: var(--bad); }
+.ts-result { padding: 12px 16px; border-radius: var(--sa-r-s); background: rgba(22,163,74,.09); }
 
-/* Таблицы */
-.ts-scroll { overflow-x: auto; }
-.ts-table { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; }
-.ts-table th { text-align: left; font-weight: 500; color: var(--muted); padding: 8px 10px; border-bottom: 1px solid var(--border); white-space: nowrap; }
-.ts-table td { padding: 8px 10px; border-bottom: 1px solid var(--border); vertical-align: top; }
-.ts-matrix td.ts-open { background: rgba(22,163,74,.12); color: var(--good); font-weight: 600; }
-.ts-matrix td.ts-closed { color: var(--muted); font-size: var(--sa-small); max-width: 260px; overflow-wrap: anywhere; }
+/* «Подпись — значение» в две колонки */
+.ts-facts { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 6px 18px; margin: 0; }
+.ts-facts dt { color: var(--muted); }
+.ts-facts dd { margin: 0; min-width: 0; overflow-wrap: anywhere; }
 
-/* Форма */
-.ts-form { border: 1px solid var(--accent-soft); background: var(--bg-2); border-radius: var(--sa-r-m); padding: 16px; display: flex; flex-direction: column; gap: 10px; }
-.ts-form-grid { display: grid; grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr); gap: 20px; }
-@media (max-width: 900px) { .ts-form-grid { grid-template-columns: 1fr; } }
-.ts-form-label { font-weight: 600; margin: 8px 0 6px; }
-.ts-point { display: flex; align-items: center; gap: 6px; padding: 3px 0; }
-.ts-point-n { width: 24px; text-align: center; color: var(--muted); }
-.ts-point-name { flex: 1; min-width: 0; overflow-wrap: anywhere; }
-.ts-point-add { display: flex; gap: 8px; margin-top: 6px; }
-.ts-point-add .input { flex: 1; min-width: 0; }
-.ts-check { display: flex; align-items: center; gap: 8px; padding: 3px 0; cursor: pointer; }
-.ts-dates { display: flex; gap: 12px; flex-wrap: wrap; }
-.ts-dates label { display: flex; align-items: center; gap: 6px; }
-.ts-budget { display: flex; flex-direction: column; gap: 6px; }
-.ts-budget label { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
-.ts-budget label .input.ts-pp { width: 90px; flex: none; text-align: right; }
+/* Цифры задания — как плитки «Закупок» */
+.ts-kpis { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; }
+.ts-kpi { background: var(--bg-2); border-radius: var(--sa-r-s); padding: 12px 14px; display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.ts-kpi-label { color: var(--muted); }
+.ts-kpi b { font-size: 28px; font-weight: 600; line-height: 1.15; font-variant-numeric: tabular-nums; }
+.ts-kpi-hint { color: var(--muted); }
+.ts-kpi.bad b { color: var(--bad); }
+
+/* Таблицы — как в «Закупках» */
+.ts-scroll { overflow-x: auto; border: 1px solid var(--border); border-radius: var(--sa-r-s); }
+.ts-table { width: 100%; border-collapse: collapse; font-size: var(--sa-cap); font-variant-numeric: tabular-nums; }
+.ts-table th { text-align: left; font-weight: 500; color: var(--muted); font-size: var(--sa-small); padding: 10px 14px; border-bottom: 1px solid var(--border); white-space: nowrap; background: var(--bg-2); vertical-align: middle; }
+.ts-table td { padding: 12px 14px; border-bottom: 1px solid var(--border); vertical-align: middle; min-width: 0; overflow-wrap: anywhere; }
+.ts-table tbody tr:last-child td { border-bottom: 0; }
+.ts-table .num { text-align: right; white-space: nowrap; overflow-wrap: normal; }
+.ts-table .nowrap { white-space: nowrap; overflow-wrap: normal; }
+.ts-table .act { text-align: right; white-space: nowrap; width: 1%; }
+.ts-items { display: flex; flex-direction: column; gap: 2px; min-width: 260px; max-width: 480px; }
+.ts-item { display: flex; justify-content: space-between; gap: 16px; }
+.ts-item span:first-child { overflow-wrap: anywhere; min-width: 0; }
+.ts-item span:last-child { color: var(--muted); white-space: nowrap; }
+.ts-table tr.ts-row-on > td { background: var(--accent-soft); }
+
+/* Склад × тип */
+.ts-matrix th:not(:first-child), .ts-matrix td:not(:first-child) { text-align: center; }
+.ts-matrix td:first-child { font-weight: 500; white-space: nowrap; }
+.ts-cell { display: inline-flex; align-items: center; justify-content: center; min-width: 170px; padding: 5px 10px; border-radius: var(--sa-r-s); white-space: nowrap; }
+.ts-cell--open { background: rgba(22,163,74,.14); color: var(--good); font-weight: 600; }
+.ts-cell--closed { background: var(--bg-2); color: var(--muted); }
+
+/* Журнал */
+.ts-log { max-height: 340px; overflow: auto; border: 1px solid var(--border); border-radius: var(--sa-r-s); }
+.ts-log-row { display: grid; grid-template-columns: 120px minmax(0, 1fr); gap: 12px; padding: 8px 14px; border-bottom: 1px solid var(--border); overflow-wrap: anywhere; }
+.ts-log-row:last-child { border-bottom: 0; }
+.ts-log-row > span:first-child { color: var(--muted); white-space: nowrap; }
+.ts-log--warn > span:last-child { color: var(--warn); }
+.ts-log--error > span:last-child { color: var(--bad); }
+.ts-hunt-foot { display: flex; gap: 8px; }
+
+/* Форма задания */
+.ts-form { margin-top: 16px; background: var(--bg-2); border-radius: var(--sa-r-m); scroll-margin-top: 80px; padding: 20px 22px; display: flex; flex-direction: column; gap: 18px; border-left: 3px solid var(--accent); }
+.ts-form-title { font-size: var(--sa-em); font-weight: 600; }
+.ts-form-grid { display: grid; grid-template-columns: minmax(0, 1.45fr) minmax(0, 1fr) minmax(0, 1fr); gap: 24px; }
+.ts-field { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
+.ts-field-label { font-weight: 600; }
+.ts-field-hint { color: var(--muted); }
+.ts-point { display: grid; grid-template-columns: 28px minmax(0, 1fr) auto; align-items: center; gap: 8px; padding: 6px 10px; background: var(--bg); border: 1px solid var(--border); border-radius: var(--sa-r-s); }
+.ts-point-n { width: 26px; height: 26px; border-radius: 50%; background: var(--accent-soft); color: var(--accent); display: inline-flex; align-items: center; justify-content: center; font-weight: 600; font-size: var(--sa-small); }
+.ts-point-name { overflow-wrap: anywhere; }
+.ts-point-btns { display: flex; gap: 4px; }
+.sa .ts-point-btns .btn { width: 32px; height: 32px; padding: 0; justify-content: center; }
+.ts-point-add { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 8px; }
+.ts-point-add .input { min-width: 0; }
+.ts-check { display: flex; align-items: center; gap: 10px; padding: 7px 10px; background: var(--bg); border: 1px solid var(--border); border-radius: var(--sa-r-s); cursor: pointer; }
+.ts-check input { width: 18px; height: 18px; margin: 0; flex-shrink: 0; }
+.ts-dates { display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: center; gap: 8px 10px; }
+.ts-dates .input { width: 100%; box-sizing: border-box; }
+.ts-budget { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.4fr); gap: 24px; padding-top: 16px; border-top: 1px solid var(--border); }
+.ts-pp-row { display: flex; align-items: center; gap: 10px; }
+.sa .ts .ts-pp { width: 100px; flex: none; text-align: right; font-size: var(--sa-em); }
+.ts-budget-box { padding: 12px 16px; border-radius: var(--sa-r-s); background: var(--bg); border: 1px solid var(--border); display: flex; flex-direction: column; gap: 6px; }
+.ts-budget-sum { font-size: var(--sa-em); font-weight: 600; }
 .ts-form-btns { display: flex; gap: 10px; }
+
+@media (max-width: 1100px) {
+  .ts-form-grid { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
+  .ts-kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+@media (max-width: 700px) {
+  .ts-form-grid, .ts-budget { grid-template-columns: minmax(0, 1fr); }
+  .ts-facts { grid-template-columns: minmax(0, 1fr); gap: 0; }
+  .ts-facts dd { margin-bottom: 8px; }
+  .ts-hunt-btns { width: 100%; }
+  .sa .ts-hunt-btns .btn { flex: 1; min-width: 0; }
+  .ts-log-row { grid-template-columns: minmax(0, 1fr); gap: 2px; }
+}

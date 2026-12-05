@@ -34,6 +34,8 @@ import { collectAdsBySku } from './agents/adsAdvisor';
 import { getTotalRevenue } from './ads/totalRevenue';
 import { getLogisticsFactCached, type FactItem } from './logisticsFact';
 import { updateOzonCommissionHistory } from './ozonCommissionHistory';
+import { ozonCommissionFactBySku } from './ozonAccruals';
+import { getSkuMap } from './ozonShowcase';
 import { getSettings, type Fulfilment } from './settings';
 import { cacheGet, makeUpstreamCacheKey } from './cache';
 import { noteSwallowed } from './log';
@@ -235,6 +237,26 @@ function ozonRatesFor(row: any, model: Fulfilment): OzonRates {
   return { commissionPct: pct, logisticRub: logistic };
 }
 
+/**
+ * Ставка Ozon: факт продаж с 01.12.2026, иначе тариф из ценового API.
+ * Продажу, где сработал минимум (1% ставки), узнаём по тому, что «минимальная»
+ * ставка совпала с тарифом, а расчётная по формуле вышла ниже — такие пропускаем.
+ */
+function ozFactPct(f: { rates: number[]; floorRates: number[] } | undefined, apiPct: number | null, model: string): Val {
+  const usable: number[] = [];
+  for (let i = 0; i < (f?.rates.length ?? 0); i++) {
+    const r = f!.rates[i], fl = f!.floorRates[i];
+    const floored = apiPct != null && Math.abs(fl - apiPct) <= 3 && r < fl - 0.5;
+    if (!floored && r > 5 && r < 70) usable.push(r);
+  }
+  if (usable.length >= 2) {
+    usable.sort((a, b) => a - b);
+    const med = Math.round(usable[Math.floor(usable.length / 2)] * 10) / 10;
+    return val(med, 'fact-report', `факт Ozon с 01.12 · продаж ${usable.length}` + (apiPct != null ? ` · тариф API ${apiPct}%` : ''));
+  }
+  return apiPct != null ? val(apiPct, 'tariffs', `схема ${model}`) : none(`Ozon не дал ставку комиссии для схемы ${model}`);
+}
+
 /** Цены и комиссии Ozon из прогретого кэша. */
 export async function ozonPriceRows(): Promise<any[]> {
   const key = makeUpstreamCacheKey('ozon-seller', 'POST', 'v5/product/info/prices', '',
@@ -373,6 +395,18 @@ export async function buildProductEcon(days = 7): Promise<EconReport> {
   const ozon: Record<string, ProductEcon> = {};
   const ozHist = await updateOzonCommissionHistory(ozRows, normSku).catch(() => ({}));
   const ozChanged: string[] = [];
+  // Фактическая ставка с 01.12.2026 (из кэша начислений) — SKU Ozon → артикул.
+  const ozFactRates = new Map<string, { rates: number[]; floorRates: number[] }>();
+  try {
+    const [byOzSku, skuMap] = await Promise.all([ozonCommissionFactBySku(30), getSkuMap()]);
+    for (const [ozSku, v] of byOzSku) {
+      const offer = skuMap[ozSku] ? normSku(skuMap[ozSku]) : '';
+      if (!offer) continue;
+      const it = ozFactRates.get(offer) ?? { rates: [], floorRates: [] };
+      it.rates.push(...v.rates); it.floorRates.push(...v.floorRates);
+      ozFactRates.set(offer, it);
+    }
+  } catch (e) { noteSwallowed('product-econ', 'факт ставки Ozon не прочитан', e); }
   for (const row of ozRows) {
     const sku = normSku(row?.offer_id);
     if (!sku) continue;
@@ -386,9 +420,7 @@ export async function buildProductEcon(days = 7): Promise<EconReport> {
       cost: costOf(sku),
       ...pickDrr(ads.ozon, ads30.ozon, sku, totals7?.ozonOrdersBySku.get(sku) ?? 0, period),
       ...factVals(fact?.ozon?.[sku]),
-      commissionPct: rates.commissionPct != null
-        ? val(rates.commissionPct, 'tariffs', `схема ${model}`)
-        : none(`Ozon не дал ставку комиссии для схемы ${model}`),
+      commissionPct: ozFactPct(ozFactRates.get(sku), rates.commissionPct, model),
       ...(ozChange ? { commissionChange: ozChange } : {}),
       acquiringPct: none('у Ozon эквайринг берётся из цен API на экране'),
       logisticRub: rates.logisticRub != null

@@ -39,15 +39,27 @@ export const OZON_DEFAULTS = {
 export function calcOzonProfit(i: OzonCalcInput): OzonCalcResult | null {
   if (!(i.price > 0)) return null;
   const buyerPrice = i.price * (1 - i.spp / 100);          // цена покупателя (база налога/показа)
-  const commission = i.price * (i.commission / 100);        // комиссия — от цены продавца
+  // 01.12.2026 Ozon отменил «баллы за скидки» и считает вознаграждение по формуле
+  // (сверено до копейки на начислениях v1/finance/accrual/by-day за 01–05.12):
+  //   комиссия = max(ПЦТ × ставка × 1%,  выручка − ПЦТ × (1 − ставка)),
+  // где ПЦТ — цена продавца (marketing_seller_price), выручка — что заплатил
+  // покупатель (+ соинвест Ozon ~1%, его не учитываем — так осторожнее).
+  // Пока скидка Ozon меньше ставки, продавцу остаётся ровно ПЦТ × (1 − ставка) —
+  // как и раньше считал калькулятор. Но при большой скидке Ozon (цена покупателя
+  // ниже ПЦТ × (1 − ставка)) срабатывает минимум 1% от ставки: продавец получает
+  // лишь цену покупателя минус этот минимум, и прежняя формула завышала прибыль.
+  const pct = i.commission / 100;
+  const commission = Math.max(i.price * pct * 0.01, buyerPrice - i.price * (1 - pct));
   const acquiring = i.acquiring;                            // эквайринг (₽ из API)
   const usn = buyerPrice * (i.usn / 100);                   // УСН сверху от цены покупателя
   const nds = (buyerPrice - usn) * (i.nds / (100 + i.nds)); // НДС выделяется изнутри
   const ads = i.price * (i.drr / 100);                      // реклама (ДРР)
   const returnCost = i.returnCostPerSale != null && Number.isFinite(i.returnCostPerSale) ? i.returnCostPerSale : i.returnBase * (i.returnRate / 100);   // обратная логистика (возвраты)
   const totalCosts = i.cost + commission + acquiring + i.logistic + i.storage + returnCost + usn + nds + ads;
-  const profit = i.price - totalCosts;
-  const margin = i.price > 0 ? profit / i.price * 100 : 0;
+  // Выручка продавца — цена покупателя (её Ozon и перечисляет за вычетом комиссии).
+  // Без скидки Ozon (buyerPrice = price) всё сводится к прежнему price × (1 − ставка).
+  const profit = buyerPrice - totalCosts;
+  const margin = i.price > 0 ? profit / i.price * 100 : 0; // маржа — от цены продавца, как раньше
   const roi = i.cost > 0 ? profit / i.cost * 100 : 0;
   return { profit, margin, roi, buyerPrice, breakdown: { cost: i.cost, commission, acquiring, logistic: i.logistic, storage: i.storage, returnCost, usn, nds, ads } };
 }

@@ -189,7 +189,9 @@ async function ozPost(path: string, body: unknown): Promise<any> {
 const OZ_FWD = new Set(['Logistic', 'LastMile', 'LastMileCourier', 'LastMilePickUpPoint', 'Shipment', 'Drop-Off', 'Drop-Off Agent',
   'DeliveryToHandoverPlaceByOzon', 'CourierPickUpByOzon', 'Pick-Up', 'PickUpCourierDelivery', 'PickUpCourierArrangement',
   'CrossDock', 'CrossDockPickUpCourierDelivery', 'B2CLogistics', 'B2CDeliveryToHandoverPlaceByOzon', 'OzonGlobalLogisticsDelivery',
-  'InternationalLogisticDelta', 'RfbsDomesticDelivery']);
+  'InternationalLogisticDelta', 'RfbsDomesticDelivery',
+  // 05.12.2026: встречаются в начислениях декабря — доплата за крупногабарит (280 ₽/шт у станций), упаковка FBS.
+  'OversizedExtraHandling', 'PackingFee', 'PackageCost']);
 const OZ_RET = new Set(['BackwardShipment', 'ReturnFlowLogistic', 'Cancellation', 'ClientReturn', 'PartialReturn', 'PreparingToReturn',
   'B2CBackwardLogistics', 'B2CPickUpPointReturnAcceptance', 'ReturnsStorageInTheWarehouse', 'RfbsEasyReturn', 'SellerReturns', 'PickUpPointReturnAcceptance']);
 

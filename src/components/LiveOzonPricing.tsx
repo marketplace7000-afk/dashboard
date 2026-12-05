@@ -549,7 +549,7 @@ export function LiveOzonPricing() {
                           ];
                           const obreak = oc ? [
                             { l: 'Себестоимость', v: -oc.breakdown.cost },
-                            { l: `Комиссия Ozon (${oi.commission}%) · ${ozScheme}${apiComm ? ' · API' : ''}`, v: -oc.breakdown.commission },
+                            { l: `Комиссия Ozon (ставка ${oi.commission}%${econRow?.commissionPct.origin === 'fact-report' ? ' · факт' : apiComm ? ' · API' : ''}) · ${ozScheme} · с 01.12 за вычетом скидки Ozon, мин. 1% ставки`, v: -oc.breakdown.commission },
                             { l: `Логистика${econRow?.logisticFact?.value != null ? ' · факт за 30 дн' : apiLog ? ' · тариф API' : ''}`, v: -oc.breakdown.logistic },
                             { l: 'Хранение', v: -oc.breakdown.storage },
                             { l: `Обратная логистика / возвраты${kk.buyout === undefined && econRow?.returnFact?.value != null ? ' · факт за 30 дн' : ` (невыкуп ${oi.returnRate}%)`}`, v: -oc.breakdown.returnCost },

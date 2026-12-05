@@ -367,3 +367,40 @@ export function legacyTotals(ops: LegacyOp[]): LegacyTotals {
   for (const k of Object.keys(t) as (keyof LegacyTotals)[]) t[k] = Math.round(t[k] * 100) / 100;
   return t;
 }
+
+/**
+ * ФАКТИЧЕСКАЯ ставка вознаграждения Ozon по SKU с 01.12.2026 — только из кэша
+ * начислений (его греет cron, новых запросов к Ozon здесь нет).
+ *
+ * С 01.12 Ozon считает комиссию так (сверено на 216 из 240 продаж 01–05.12):
+ *   комиссия = max(ПЦТ × ставка × 1%, выручка − ПЦТ × (1 − ставка)).
+ * Отсюда ставка = 1 − (выручка − комиссия) / ПЦТ. Остальные 24 продажи
+ * (станции, часть FBS) дали ставку на 2 п. ниже, чем отдаёт v5/product/info/prices
+ * (45% вместо 47%) — модификатор Ozon, которого в ценовом API нет. Поэтому ставку
+ * берём из факта, если продажи были. Продажи, где сработал минимум (1% ставки),
+ * ставку не показывают — их пропускаем.
+ *
+ * Ключ — SKU Ozon (число строкой); значения — ставки в % по каждой продаже.
+ */
+export async function ozonCommissionFactBySku(days = 30): Promise<Map<string, { rates: number[]; floorRates: number[] }>> {
+  const out = new Map<string, { rates: number[]; floorRates: number[] }>();
+  const from = mskDate(days) > '2026-12-01' ? mskDate(days) : '2026-12-01';
+  const m = (x: Money) => Number(x?.amount ?? 0) || 0;
+  for (const date of datesBetween(from, mskDate(0))) {
+    const cached = await cacheGet<RawAccrual[]>(DAY_KEY + date).catch(() => null);
+    for (const a of cached?.data ?? []) {
+      if (a.accrued_category !== 'POSTING') continue;
+      for (const p of a.posting?.products ?? []) {
+        const c = p.commission;
+        const P = m(c?.seller_price), A = m(c?.sale_amount);
+        const C = -(m(c?.sale_commission) || m(c?.commission));
+        if (!(P > 0 && A > 0 && C > 0) || p.sku == null) continue;
+        const it = out.get(String(p.sku)) ?? { rates: [], floorRates: [] };
+        it.rates.push((1 - (A - C) / P) * 100);
+        it.floorRates.push(C / P * 10_000);
+        out.set(String(p.sku), it);
+      }
+    }
+  }
+  return out;
+}

@@ -38,6 +38,9 @@ async function main() {
   check('артикул без цены — 0 ₽ и в списке «нет цены»', [bMiss.maxExtraRub, bMiss.missing], [12000, ['BOARD-JSK-X04']]);
   check('потолок 50 п.п.', tsBudget(items, prices, 500).marginPp, 50);
 
+  const pm = ts.pricesFromReport({ items: { 'BOARD-JSK-X04': { article: 'BOARD-JSK-X04', base: 849, buyer: 700, retail: 900, marginPct: 27.4 }, 'X': { article: 'x', base: null, buyer: null, retail: 500, marginPct: null } } });
+  check('цены берутся из отчёта «Цен» (словарь items)', [pm.get('BOARD-JSK-X04'), pm.get('X')], [{ price: 849, marginPct: 27.4 }, { price: 500, marginPct: null }]);
+
   console.log('Параметры задания');
   check('без складов — ошибка', ts.normParams({ points: [], types: ['Короб'] }), 'выберите хотя бы один склад');
   check('чужой тип отбрасывается', ts.normParams({ points: ['СЦ Чехов 1'], types: ['Суперсейф'] }), 'выберите хотя бы один тип поставки');

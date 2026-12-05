@@ -161,16 +161,19 @@ export function normParams(p: any): TsParams | string {
   return { points: [...new Set<string>(points)], types, dateFrom, dateTo, marginPp, mode: p?.mode === 'notify' ? 'notify' : 'book' };
 }
 
-/** Цены и маржа артикулов из расчёта «Цен». */
-async function priceMap(mp: 'wb' | 'ozon'): Promise<Map<string, { price: number | null; marginPct: number | null }>> {
-  const { getMargins } = await import('./margin');
-  const rep: any = await getMargins(mp);
+/** Цены и маржа артикулов из отчёта «Цен» (словарь items: артикул → строка). */
+export function pricesFromReport(rep: { items?: Record<string, { article: string; base?: number | null; buyer: number | null; retail: number | null; marginPct: number | null }> } | null): Map<string, { price: number | null; marginPct: number | null }> {
   const m = new Map<string, { price: number | null; marginPct: number | null }>();
-  for (const r of (rep?.rows ?? []) as any[]) {
+  for (const r of Object.values(rep?.items ?? {})) {
     const price = Number(r.base) > 0 ? Number(r.base) : Number(r.buyer) > 0 ? Number(r.buyer) : Number(r.retail) > 0 ? Number(r.retail) : null;
     m.set(String(r.article).toUpperCase(), { price, marginPct: r.marginPct ?? null });
   }
   return m;
+}
+
+async function priceMap(mp: 'wb' | 'ozon'): Promise<Map<string, { price: number | null; marginPct: number | null }>> {
+  const { getMargins } = await import('./margin');
+  return pricesFromReport(await getMargins(mp));
 }
 
 /** Источник цен — расчёт «Цен»; проверка (scripts/check-timeslots.ts) подставляет свой, чтобы не ходить в площадки. */

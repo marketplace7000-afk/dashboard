@@ -72,7 +72,7 @@ export type SlotReporter = {
 
 export type SlotHuntResult =
   | { ok: true; created: boolean; point: string; type: SlotType; date: string; qty: number; supply_number: string | null; note: string; extra_rub?: number }
-  | { ok: false; reason: string; stop_reason: 'error' | 'captcha' | 'login' | 'unknown_screen' | 'paid' | 'draft_mismatch' | 'timeout' | 'cancelled' };
+  | { ok: false; reason: string; stop_reason: 'error' | 'captcha' | 'login' | 'unknown_screen' | 'paid' | 'draft_mismatch' | 'timeout' | 'cancelled' | 'check_created' };
 
 const BASE = 'https://seller.wildberries.ru/supplies-management';
 const LOG_DIR = join(dirname(fileURLToPath(import.meta.url)), '..', '..', 'logs', 'slots');
@@ -94,9 +94,13 @@ const sleep = (ms: number) => new Promise<void>(r => setTimeout(r, ms));
 const norm = (s: string) => s.replace(/\s+/g, ' ').trim();
 
 /** Снимок экрана и текста страницы в logs/slots — чтобы разобрать любой непонятный шаг. */
+/** Последний снимок страницы (путь без расширения) — служба отправляет его текст на сайт. */
+export let lastSnapshot: string | null = null;
+
 export async function snapshot(page: Page, tag: string): Promise<string> {
   mkdirSync(LOG_DIR, { recursive: true });
   const base = join(LOG_DIR, `${new Date().toISOString().replace(/[:.]/g, '-')}-${tag}`);
+  lastSnapshot = base;
   try { await page.screenshot({ path: `${base}.png`, fullPage: true }); } catch { /* экран не снят — текст всё равно пишем */ }
   try {
     const txt = await page.evaluate(() => document.body?.innerText ?? '');
@@ -463,21 +467,34 @@ async function pickDate(page: Page, p: SlotHuntParams): Promise<{ ok: true; date
 }
 
 /** Финальная проверка перед «Создать поставку» — по тексту страницы. */
-function finalCheck(text: string, point: string, type: SlotType, p: SlotHuntParams, paidAllowed = false): string | null {
+/**
+ * Проверка перед «Создать поставку». С 06.12.2026 WB перенёс кнопку на шаг «Пропуска и ШК поставки»:
+ * там нет ни состава, ни типа — только пункт и номер поставки. Состав черновика агент сверяет в начале
+ * работы (checkDraft), поэтому здесь проверяем, что мастер идёт по НАШЕМУ черновику (draftID в адресе)
+ * и в НАШ пункт (warehouseId в адресе и название на странице). Состав/тип — если страница их показывает.
+ */
+export function finalCheck(text: string, url: string, point: string, type: SlotType, p: SlotHuntParams, paidAllowed = false, pointId?: number): string | null {
   const t = norm(text);
   const problems: string[] = [];
   if (!t.includes(point)) problems.push(`на странице нет пункта «${point}»`);
-  if (!t.includes(type)) problems.push(`на странице нет типа «${type}»`);
-  if (!t.includes(String(p.expect_qty))) problems.push(`на странице нет количества ${p.expect_qty}`);
-  for (const a of p.expect_articles) if (!t.includes(a)) problems.push(`нет артикула ${a}`);
-  // Платную приёмку в пределах лимита задания уже одобрили на шаге даты.
+  const draft = url.match(/[?&]draftID=([\w-]+)/i)?.[1] ?? null;
+  if (p.draft_id && draft !== p.draft_id) problems.push(`мастер открыт не по нашему черновику (в адресе ${draft ?? 'нет черновика'})`);
+  const wh = url.match(/[?&]warehouseId=(\d+)/i)?.[1] ?? null;
+  if (pointId && wh && Number(wh) !== pointId) problems.push(`в адресе другой склад (${wh})`);
+  // Шаг «Товары в поставке» / старый итог: если состав виден — он обязан совпасть.
+  if (/Товары в поставке\s*\n.*\d{12,14}/s.test(text) || t.includes('Итого')) {
+    const digits = t.replace(/[\s\u00a0\u202f]/g, '');
+    if (!digits.includes(String(p.expect_qty))) problems.push(`на странице нет количества ${p.expect_qty}`);
+    for (const a of p.expect_articles) if (!t.includes(a)) problems.push(`нет артикула ${a}`);
+  }
+  void type;
   const paid = paidAllowed ? null : paidOrWarning(text);
   if (paid) problems.push(paid);
   return problems.length ? problems.join('; ') : null;
 }
 
 /** Пройти мастер для найденного пункта. */
-export async function book(page: Page, draftId: string, type: SlotType, point: string, p: SlotHuntParams, rep: SlotReporter): Promise<SlotHuntResult | null> {
+export async function book(page: Page, draftId: string, type: SlotType, point: string, p: SlotHuntParams, rep: SlotReporter, pointId?: number): Promise<SlotHuntResult | null> {
   // Карта уже открыта после scanType: найти карточку пункта, «Выбрать», «Подтвердить».
   if (!(await openPointCard(page, point))) { await rep.warn(`карточку «${point}» в списке не нашёл — попробую в следующий раз`); return null; }
   await sleep(400);
@@ -526,7 +543,7 @@ export async function book(page: Page, draftId: string, type: SlotType, point: s
   }
   const finalText = await bodyText(page);
   const shot = await snapshot(page, 'before-create');
-  const problem = finalCheck(finalText, point, type, p, paidAllowed);
+  const problem = finalCheck(finalText, page.url(), point, type, p, paidAllowed, pointId);
   if (problem) return { ok: false, reason: `финальная проверка не прошла: ${problem} (снимок ${shot})`, stop_reason: 'unknown_screen' };
 
   if (p.mode !== 'book') {
@@ -538,13 +555,24 @@ export async function book(page: Page, draftId: string, type: SlotType, point: s
     return { ok: false, reason: 'задание поставили на паузу или отменили — «Создать поставку» не нажимал', stop_reason: 'cancelled' };
   }
   if (!(await createBtn.last().isEnabled())) return { ok: false, reason: 'кнопка «Создать поставку» неактивна', stop_reason: 'unknown_screen' };
+  const urlBefore = page.url();
+  const numBefore = urlBefore.match(/[?&]supplyID=(\d{6,})/i)?.[1] ?? null;
   await createBtn.last().click({ timeout: 10_000 });
-  await sleep(6000);
+  // Ждём уход со страницы мастера (до 20 с). С 06.12 номер поставки виден ещё ДО нажатия,
+  // поэтому «номер на странице» не доказывает, что поставка создана.
+  await page.waitForURL(u => !/\/new-supply\//.test(String(u)), { timeout: 20_000 }).catch(() => {});
+  await sleep(2000);
   const after = await bodyText(page);
   const done = await snapshot(page, 'after-create');
-  const num = after.match(/(?:№|номер[^\d]{0,20})\s*(\d{6,})/i)?.[1] ?? page.url().match(/(?:supplyId|preorderID|supply)=(\d{6,})/i)?.[1] ?? null;
-  if (/ошибк|не удалось|попробуйте позже/i.test(after) && !num) {
-    return { ok: false, reason: `после «Создать поставку» кабинет показал ошибку (снимок ${done})`, stop_reason: 'error' };
+  const url = page.url();
+  const num = url.match(/[?&]supplyID=(\d{6,})/i)?.[1] ?? numBefore ?? after.match(/(?:№|номер[^\d]{0,20})\s*(\d{6,})/i)?.[1] ?? null;
+  const left = !/\/new-supply\//.test(url);
+  const saysDone = /поставка создана|поставка запланирована|успешно создан/i.test(after);
+  if (/ошибк|не удалось|попробуйте позже/i.test(after) && !saysDone) {
+    return { ok: false, reason: `после «Создать поставку» кабинет показал ошибку — проверьте поставку${num ? ` № ${num}` : ''} в кабинете (снимок ${done})`, stop_reason: 'check_created' };
+  }
+  if (!left && !saysDone) {
+    return { ok: false, reason: `нажал «Создать поставку», но кабинет не подтвердил создание — проверьте поставку${num ? ` № ${num}` : ''} в кабинете WB, ловля по заданию остановлена (снимок ${done})`, stop_reason: 'check_created' };
   }
   return { ok: true, created: true, point, type, date: d.date, qty: p.expect_qty, supply_number: num, extra_rub: d.extraRub, note: `снимок ${done}` };
 }

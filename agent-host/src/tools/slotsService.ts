@@ -21,7 +21,7 @@ import { spawn } from 'node:child_process';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
-  prepPage, scanType, book, checkDraft, readDraftItems, snapshot, looksLikeChallenge, isLogin, bodyText,
+  prepPage, scanType, book, lastSnapshot, checkDraft, readDraftItems, snapshot, looksLikeChallenge, isLogin, bodyText,
   type SlotHuntParams, type SlotReporter, type SlotType,
 } from '../scenarios/wbSupplySlots';
 import type { TsAgentHunt, TsCell, TsReport } from '../../../shared/timeslots';
@@ -178,6 +178,12 @@ async function runHunt(page: Page, h: TsAgentHunt): Promise<HuntOutcome> {
   const p = paramsOf(h);
   const events: NonNullable<TsReport['events']> = [];
   const ev = (level: 'info' | 'warn' | 'error', kind: string, text: string) => { events.push({ level, kind, text }); log(level === 'info' ? '  ' : '⚠ ', `[№${h.id}] ${text}`); };
+  /** Текст снимка страницы — в журнал задания на сайте (видно без доступа к Mac). */
+  const ev2 = (kind: string, base: string) => {
+    let page = '';
+    try { page = readFileSync(`${base}.txt`, 'utf8').split('\n').map(l => l.trim()).filter(l => l.length > 1).join('\n'); } catch (e) { page = `снимок не прочитан: ${(e as Error).message}`; }
+    events.push({ level: 'info', kind, text: `снимок страницы: ${base.split('/').pop()}`, data: { page: page.slice(0, 3500) } });
+  };
   const flush = async (extra: Partial<TsReport> = {}) => { await report({ huntId: h.id, events: events.splice(0), ...extra }); };
 
   // Сверка черновика — в начале работы службы и после стопа «нужен человек».
@@ -231,7 +237,9 @@ async function runHunt(page: Page, h: TsAgentHunt): Promise<HuntOutcome> {
         cancelled: async () => stopped(),
         canCreate: async () => stillActive(h.id),
       };
-      const res = await book(page, h.draftId, type, pt.name, p, rep);
+      const snapBefore = lastSnapshot;
+      const res = await book(page, h.draftId, type, pt.name, p, rep, Number(pt.id) || undefined);
+      if ((!res || !res.ok) && lastSnapshot && lastSnapshot !== snapBefore) ev2('snapshot', lastSnapshot);
       if (!res) { await flush({ status: 'active' }); continue; }
       if (res.ok) {
         const text = res.created
@@ -247,8 +255,9 @@ async function runHunt(page: Page, h: TsAgentHunt): Promise<HuntOutcome> {
       }
       if (res.stop_reason === 'cancelled') { ev('info', 'step', res.reason); await flush(); return 'ok'; }
       if (res.stop_reason === 'login') return 'need_login';
-      if (res.stop_reason === 'captcha' || res.stop_reason === 'draft_mismatch') {
-        humanStop.set(h.id, Date.now());
+      if (res.stop_reason === 'captcha' || res.stop_reason === 'draft_mismatch' || res.stop_reason === 'check_created') {
+        // Сомнение «создалась ли поставка» — сам не повторяет: только после «Продолжить» менеджера.
+        humanStop.set(h.id, res.stop_reason === 'check_created' ? Infinity : Date.now());
         draftOk.delete(h.id);
         await flush({ status: 'need_human', statusNote: res.reason });
         await telegram(`задание №${h.id}: нужен человек — ${res.reason}`, `human-${h.id}-${res.stop_reason}`);

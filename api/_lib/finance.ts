@@ -640,24 +640,59 @@ export function addMove(body: any, who: string): DealCalc {
 }
 
 /**
- * Продлить вклад на год одной кнопкой (04.12, просьба владельца): не выплачиваем в этом месяце — тело и невыплаченные проценты
- * становятся новым вкладом на 12 месяцев под ту же ставку и с тем же порядком выплат, с даты окончания старого (если она прошла — с сегодня).
+ * Быстрое продление (04.12, 07.12 — на любое число месяцев): с даты окончания старого вклада (прошла — с сегодня) на months мес.
+ * под ту же ставку и с тем же порядком выплат. addInt (по умолчанию да) — невыплаченные проценты прибавляются к телу;
+ * нет — проценты остаются строкой к выплате в дату окончания старого вклада.
  */
 export function prolongYear(body: any, who: string): DealCalc {
   const c = dealsCalc().find(x => x.id === String(body?.id ?? '')); if (!c) throw new Error('вклад не найден');
   if (c.status !== 'Действует') throw new Error('продлить можно только действующий вклад');
-  const amount = Math.round(c.remBody + c.remInt); if (!(amount > 0)) throw new Error('по вкладу ничего не осталось — продлевать нечего');
+  const months = body?.months === undefined ? 12 : Math.round(Number(body.months));
+  if (!(months >= 1 && months <= 60)) throw new Error('срок продления — от 1 до 60 месяцев');
+  const addInt = body?.addInt !== false;
+  const amount = Math.round(c.remBody + (addInt ? c.remInt : 0)); if (!(amount > 0)) throw new Error('по вкладу ничего не осталось — продлевать нечего');
   const today = mskToday(); const start = c.end >= today ? c.end : today;
-  return prolong({ id: c.id, name: c.name, start, amount, rate: c.rate, term: 12, mode: c.mode,
-    comment: `продление ${c.id} на год: тело ${Math.round(c.remBody).toLocaleString('ru-RU')} + проценты ${Math.round(c.remInt).toLocaleString('ru-RU')} ₽` }, who);
+  const r = (n: number) => Math.round(n).toLocaleString('ru-RU');
+  return prolong({ id: c.id, name: c.name, start, amount, rate: c.rate, term: months, mode: c.mode,
+    comment: addInt ? `продление ${c.id} на ${months} мес.: тело ${r(c.remBody)} + проценты ${r(c.remInt)} ₽` : `продление ${c.id} на ${months} мес.; проценты ${r(c.remInt)} ₽ выплачиваются отдельно` }, who);
+}
+/**
+ * Отменить продление (07.12): новый вклад удаляется, старый снова «Действует» со своим графиком.
+ * Можно, пока по новому вкладу ничего не выплачено. Удалённое целиком пишется в журнал (deal.unprolong).
+ */
+export function unprolong(body: any, who: string): DealCalc {
+  const d = finDb().prepare('SELECT * FROM fin_deal WHERE id = ?').get(String(body?.id ?? '')); if (!d) throw new Error('вклад не найден');
+  if (!d.from_id) throw new Error('этот вклад — не продление');
+  if (d.status !== 'Действует') throw new Error('отменить можно только последнее продление: этот вклад уже продлён или закрыт');
+  const old = finDb().prepare('SELECT * FROM fin_deal WHERE id = ?').get(d.from_id); if (!old) throw new Error('прежний вклад не найден');
+  if (old.status !== 'Пролонгирован') throw new Error('прежний вклад не в статусе «Пролонгирован»');
+  const moves = finDb().prepare('SELECT * FROM fin_move WHERE deal_id = ?').all(d.id) as any[];
+  if (moves.some(m => m.kind !== 'Вклад получен')) throw new Error('по новому вкладу уже были выплаты — отменить нельзя, поправьте вклад вручную');
+  const ops = finDb().prepare('SELECT * FROM fin_op WHERE key LIKE ?').all(`${d.id}#%`) as any[];
+  if (ops.some(o => o.status === 'Исполнено')) throw new Error('по новому вкладу есть исполненные строки в календаре — отменить нельзя');
+  tx(() => {
+    finDb().prepare('DELETE FROM fin_op WHERE key LIKE ?').run(`${d.id}#%`);
+    finDb().prepare('DELETE FROM fin_move WHERE deal_id = ?').run(d.id);
+    finDb().prepare('DELETE FROM fin_deal WHERE id = ?').run(d.id);
+    finDb().prepare(`UPDATE fin_deal SET status = 'Действует' WHERE id = ?`).run(old.id);
+    rebuildDealOps(old.id, who);
+  });
+  log(who, 'deal.unprolong', { deleted: d, moves, ops, back: old.id });
+  return dealsCalc().find(x => x.id === old.id)!;
 }
 export function prolong(body: any, who: string): DealCalc {
   const old = finDb().prepare('SELECT * FROM fin_deal WHERE id = ?').get(String(body?.id ?? '')); if (!old) throw new Error('вклад не найден');
   if (old.status !== 'Действует') throw new Error('продлить можно только действующий вклад');
+  const oc = dealsCalc().find(x => x.id === old.id)!;
+  // 07.12: проценты, которые не прибавили к новому вкладу, не теряются — строка к выплате в дату окончания старого
+  const intLeft = Math.max(0, Math.round(oc.remBody + oc.remInt - Number(body?.amount ?? 0)));
+  const keepInt = Math.min(Math.round(oc.remInt), intLeft);
   let created: DealCalc | null = null;
   tx(() => {
     finDb().prepare(`UPDATE fin_deal SET status='Пролонгирован' WHERE id=?`).run(old.id);
     finDb().prepare(`DELETE FROM fin_op WHERE key LIKE ? AND status NOT IN ('Исполнено')`).run(`${old.id}#%`);
+    if (keepInt > 0.5) insertOps(investorSchedule({ ...oc, mode: 'В конце срока', remBody: 0, remInt: keepInt }, mskToday())
+      .map(o => ({ ...o, comment: 'вклад продлён без этих процентов — выплатить' })), who);
     created = saveDeal({ person: old.person, name: body.name, start: body.start, amount: body.amount, rate: body.rate, term: body.term, mode: body.mode, fromId: old.id, comment: body.comment ?? '' }, who);
   });
   log(who, 'deal.prolong', { from: old.id, to: created!.id });
@@ -815,6 +850,7 @@ export async function handleFinance(parts: string[], method: string, query: any,
       if (a === 'balance' && c === 'refresh') return { status: 200, json: { ok: true, ...(await refreshBalance(who)) } };
       if (a === 'investors' && c === 'deal') return { status: 200, json: { ok: true, deal: saveDeal(b.deal ?? b, who) } };
       if (a === 'investors' && c === 'move') return { status: 200, json: { ok: true, deal: addMove(b.move ?? b, who) } };
+      if (a === 'investors' && c === 'unprolong') return { status: 200, json: { ok: true, deal: unprolong(b, who) } };
       if (a === 'investors' && c === 'prolong-year') return { status: 200, json: { ok: true, deal: prolongYear(b, who) } };
       if (a === 'investors' && c === 'prolong') return { status: 200, json: { ok: true, deal: prolong(b, who) } };
       if (a === 'loans') return { status: 200, json: { ok: true, loan: saveLoan(b, who) } };

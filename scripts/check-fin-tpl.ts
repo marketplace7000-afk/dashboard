@@ -106,6 +106,17 @@ const check = (name: string, got: unknown, want: unknown) => {
     check('продлить на год: новый вклад = тело + проценты, 12 мес., та же ставка, с даты окончания',
       [nd.amount, nd.term, nd.rate, nd.start, nd.mode, f.dealsCalc().find(d => d.id === deal.id)!.status, invRows().filter(o => o.status !== 'Исполнено').length],
       [1000000 + remInt, 12, 24, '2027-06-15', 'Ежемесячно', 'Пролонгирован', 0]);
+
+    // 07.12: отмена продления; продление на N месяцев; проценты без прибавки не теряются
+    const unp = f.unprolong({ id: nd.id }, 'проверка');
+    check('отменить продление: новый вклад удалён, прежний снова действует со своими строками',
+      [unp.id, unp.status, f.dealsCalc().some(d => d.id === nd.id), invRows().filter(o => o.status !== 'Исполнено').length > 0], [deal.id, 'Действует', false, true]);
+    const n3 = f.prolongYear({ id: deal.id, months: 3, addInt: false }, 'проверка');
+    const kept = invRows().find(o => o.key === `${deal.id}#%end`);
+    check('продлить на 3 мес. без процентов: сумма = тело, срок 3, проценты остались строкой к выплате',
+      [n3.amount, n3.term, n3.end, kept?.plan, kept?.date], [1000000, 3, '2027-09-15', remInt, '2027-06-15']);
+    let ue = ''; try { f.unprolong({ id: deal.id }, 'проверка'); } catch (e) { ue = (e as Error).message; }
+    check('отменить можно только продление', ue, 'этот вклад — не продление');
   } finally { f.closeFinDb(); rmSync(dir, { recursive: true, force: true }); }
   if (fails) { console.error(`check-fin-tpl: ошибок ${fails}`); process.exit(1); }
   console.log('check-fin-tpl: всё верно');

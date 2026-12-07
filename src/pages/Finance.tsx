@@ -353,16 +353,15 @@ function CalendarTab({ month, setMonth, meta, linkForm, onLinkFormUsed, onMetaCh
     try { await apiPost('/api/finance/op', { op: { ...o, status, fact } }); setToast(`${o.cat || o.descr}: ${status.toLowerCase()}`); void reload(); }
     catch (e) { setToast('Не сохранилось: ' + errText(e)); }
   };
-  // 04.12: строка возврата вклада / процентов в конце срока → «Продлить на год»: тело + проценты становятся новым вкладом на 12 мес.
+  // 04.12 / 07.12: строка возврата вклада → «Продлить»: окно с выбором срока (по умолчанию 12 мес.) и «прибавить проценты»
+  const [dealDlg, setDealDlg] = useState<DealDialog | null>(null);
   const prolongYear = async (o: FinOp) => {
     const id = (o.key ?? '').split('#')[0];
     try {
       const r = await apiGet<{ deals: DealCalc[] }>('/api/finance/investors');
       const d = r.data.deals.find(x => x.id === id); if (!d) { setToast('Вклад не найден — обновите страницу'); return; }
-      if (!window.confirm(prolongText(d, meta.today))) return;
-      const n = await apiPost<{ deal: DealCalc }>('/api/finance/investors/prolong-year', { id });
-      setToast(`Продлено: ${n.data.deal.id} на ${rub(n.data.deal.amount)} до ${ddmmyy(n.data.deal.end)}`); void reload();
-    } catch (e) { setToast('Не продлилось: ' + errText(e)); }
+      setDealDlg({ kind: 'quick', d });
+    } catch (e) { setToast('Вклад не прочитался: ' + errText(e)); }
   };
   const remove = async (o: FinOp) => {
     if (!window.confirm(`Удалить строку «${o.cat || o.descr}» на ${rub(o.plan)}?`)) return;
@@ -476,7 +475,7 @@ function CalendarTab({ month, setMonth, meta, linkForm, onLinkFormUsed, onMetaCh
                   </div>
                   <div className="fin-tools">
                     {o.key && /^INV-[^#]+#(body|%end)$/.test(o.key) && o.status !== 'Исполнено' && o.status !== 'Отменено' &&
-                      <button className="btn btn-sm fin-prolong" title="Не возвращаем в этом месяце — продлить вклад на год: тело + проценты станут новым вкладом" onClick={() => void prolongYear(o)}>Продлить на год</button>}
+                      <button className="btn btn-sm fin-prolong" title="Не возвращаем в этом месяце — продлить вклад: выберите на сколько месяцев; тело + проценты станут новым вкладом" onClick={() => void prolongYear(o)}>Продлить</button>}
                     <button className="btn btn-sm" aria-label="Изменить" onClick={() => setForm(o)}><PencilSimpleIcon /></button>
                     <button className="btn btn-sm" aria-label="Удалить" onClick={() => void remove(o)}><TrashIcon /></button>
                   </div>
@@ -512,6 +511,7 @@ function CalendarTab({ month, setMonth, meta, linkForm, onLinkFormUsed, onMetaCh
       {toTpl && <ToTplForm ids={[...sel]} onClose={() => setToTpl(false)} onSaved={(m) => { setToTpl(false); setToast(m); setSel(new Set()); }} />}
       {form && <OpForm op={form} meta={meta} onClose={() => setForm(null)} onSaved={(m) => { setForm(null); setToast(m); void reload(); }} />}
       {toast && <div className="fin-toast">{toast}</div>}
+      {dealDlg && <DealForm dlg={dealDlg} meta={meta} today={meta.today} onClose={() => setDealDlg(null)} onSaved={() => { setDealDlg(null); setToast("Вклад продлён — новый график в календаре"); void reload(); }} />}
     </div>
   );
 }
@@ -614,7 +614,7 @@ function OpForm({ op, meta, onClose, onSaved, tplBlock }: { op: Partial<FinOp>; 
 }
 
 // ═══ Инвесторы ═════════════════════════════════════════════════════════════
-type DealDialog = { kind: 'new' } | { kind: 'edit'; d: DealCalc } | { kind: 'pay'; d: DealCalc } | { kind: 'return'; d: DealCalc } | { kind: 'prolong'; d: DealCalc };
+type DealDialog = { kind: 'new' } | { kind: 'edit'; d: DealCalc } | { kind: 'pay'; d: DealCalc } | { kind: 'return'; d: DealCalc } | { kind: 'prolong'; d: DealCalc } | { kind: 'quick'; d: DealCalc };
 type InvSort = 'owed' | 'date' | 'new' | 'abc';
 const INV_SORTS: Array<[InvSort, string]> = [['owed', 'По сумме'], ['date', 'По дате возврата'], ['new', 'Новые сверху'], ['abc', 'А–Я']];
 function InvestorsTab({ meta, onOpenMonth }: { meta: Meta; onOpenMonth: (m: string) => void }) {
@@ -636,12 +636,13 @@ function InvestorsTab({ meta, onOpenMonth }: { meta: Meta; onOpenMonth: (m: stri
   }, [data, closed, sort]);
   const [invToast, setInvToast] = useState('');
   useEffect(() => { if (!invToast) return; const t = setTimeout(() => setInvToast(''), 5000); return () => clearTimeout(t); }, [invToast]);
-  const prolongYear = async (d: DealCalc) => {
-    if (!window.confirm(prolongText(d, data?.today ?? d.end))) return;
+  // 07.12: «Отменить продление» — пока по новому вкладу ничего не выплачено
+  const unprolong = async (d: DealCalc) => {
+    if (!window.confirm(`Отменить продление? Вклад ${d.id} на ${rub(d.amount)} удалится, прежний ${d.fromId} снова станет «Действует» со своими выплатами в календаре.`)) return;
     try {
-      const n = await apiPost<{ deal: DealCalc }>('/api/finance/investors/prolong-year', { id: d.id });
-      setInvToast(`Продлено: ${n.data.deal.id} на ${rub(n.data.deal.amount)} до ${ddmmyy(n.data.deal.end)}`); void reload(); void opsLoad.reload();
-    } catch (e) { setInvToast('Не продлилось: ' + errText(e)); }
+      const n = await apiPost<{ deal: DealCalc }>('/api/finance/investors/unprolong', { id: d.id });
+      setInvToast(`Продление отменено: ${n.data.deal.id} снова действует до ${ddmmyy(n.data.deal.end)}`); void reload(); void opsLoad.reload();
+    } catch (e) { setInvToast('Не отменилось: ' + errText(e)); }
   };
   if (err) return <div className="fin-alert">Инвесторы не загрузились: {err}</div>;
   if (!data) return <div className="card muted">Загружаю инвесторов…</div>;
@@ -683,9 +684,10 @@ function InvestorsTab({ meta, onOpenMonth }: { meta: Meta; onOpenMonth: (m: stri
                 <div className="fin-deal-act">{d.status === 'Действует' && <>
                   <button className="btn btn-sm" onClick={() => setDlg({ kind: 'pay', d })}>Выплатить %</button>
                   <button className="btn btn-sm" onClick={() => setDlg({ kind: 'return', d })}>Вернуть</button>
-                  <button className="btn btn-sm btn-primary" title="Тело + невыплаченные проценты станут новым вкладом на 12 месяцев под ту же ставку" onClick={() => void prolongYear(d)}>Продлить на год (+%)</button>
-                  <button className="btn btn-sm" onClick={() => setDlg({ kind: 'prolong', d })}>Продлить…</button>
-                  <button className="btn btn-sm" aria-label="Изменить вклад" onClick={() => setDlg({ kind: 'edit', d })}><PencilSimpleIcon /></button>
+                  <button className="btn btn-sm btn-primary" title="Новый вклад после окончания этого: выберите на сколько месяцев; проценты можно прибавить к телу" onClick={() => setDlg({ kind: 'quick', d })}>Продлить</button>
+                  <button className="btn btn-sm" title="Поменять срок, сумму, ставку этого же вклада (например, дали на 2 месяца, решили на 6)" onClick={() => setDlg({ kind: 'edit', d })}><PencilSimpleIcon /> Изменить срок</button>
+                  {d.fromId && d.moves.every(m => m.kind === 'Вклад получен') && data.deals.find(x => x.id === d.fromId)?.status === 'Пролонгирован' &&
+                    <button className="btn btn-sm" title="Нажали «Продлить» по ошибке — вернуть прежний вклад как был" onClick={() => void unprolong(d)}>Отменить продление</button>}
                 </>}</div>
                 {open === d.id && <div className="fin-deal-moves">
                   {d.moves.length ? <ul>{d.moves.map(m => <li key={m.id}><span>{ddmmyy(m.date)}</span><span>{m.kind}</span><b>{rub(m.amount)}</b><span className="muted">{m.comment}</span></li>)}</ul> : <span className="muted">Движений нет</span>}
@@ -710,18 +712,46 @@ function DealForm({ dlg, meta, today, onClose, onSaved }: { dlg: DealDialog; met
   });
   const [err, setErr] = useState(''); const [busy, setBusy] = useState(false);
   const num = (s: string) => Number(s.replace(/\s/g, '').replace(',', '.'));
-  const title = { new: 'Новый вклад', edit: `Изменить вклад ${d?.id}`, pay: `Выплата процентов · ${d?.name}`, return: `Возврат вклада · ${d?.name}`, prolong: `Продлить вклад · ${d?.name}` }[dlg.kind];
+  const title = { new: 'Новый вклад', edit: `Изменить вклад ${d?.id}`, pay: `Выплата процентов · ${d?.name}`, return: `Возврат вклада · ${d?.name}`, prolong: `Продлить вклад · ${d?.name}`, quick: `Продлить вклад · ${d?.person}` }[dlg.kind];
+  const [months, setMonths] = useState('12'); const [qInt, setQInt] = useState(true);
   const save = async () => {
     setBusy(true);
     try {
       if (dlg.kind === 'new' || dlg.kind === 'edit') await apiPost('/api/finance/investors/deal', { deal: { id: d?.id, status: d?.status, fromId: d?.fromId, person: f.person, name: f.name, start: f.start, amount: num(f.amount), rate: num(f.rate), term: num(f.term), mode: f.mode, comment: f.comment } });
       else if (dlg.kind === 'pay') await apiPost('/api/finance/investors/move', { move: { dealId: d!.id, kind: 'Проценты', date: f.date, amount: num(f.amount), comment: f.comment } });
       else if (dlg.kind === 'return') await apiPost('/api/finance/investors/move', { move: { dealId: d!.id, kind: 'Возврат тела', date: f.date, amount: num(f.amount), comment: f.comment } });
+      else if (dlg.kind === 'quick') {
+        const m = num(months); if (!(m >= 1 && m <= 60)) { setErr('Срок — от 1 до 60 месяцев'); return; }
+        await apiPost('/api/finance/investors/prolong-year', { id: d!.id, months: m, addInt: qInt });
+      }
       else await apiPost('/api/finance/investors/prolong', { id: d!.id, name: f.name, start: f.start, amount: num(f.amount) + (f.addInt ? d!.remInt : 0), rate: num(f.rate), term: num(f.term), mode: f.mode, comment: f.comment });
       onSaved();
     } catch (e) { setErr(errText(e)); } finally { setBusy(false); }
   };
   const dealFields = dlg.kind === 'new' || dlg.kind === 'edit' || dlg.kind === 'prolong';
+  if (dlg.kind === 'quick') {
+    const q = d!; const start = q.end >= today ? q.end : today; const m = num(months);
+    const amt = Math.round(q.remBody + (qInt ? q.remInt : 0));
+    const end = m >= 1 && m <= 60 ? addMonths(start, m) : null;
+    return (
+      <Modal title={title} onClose={onClose}>
+        <p className="muted">{q.id} · {rub(q.amount)} · {q.rate}% · до {ddmmyy(q.end)}. Новый вклад начнётся с {ddmmyy(start)} под ту же ставку; старый станет «Пролонгирован».</p>
+        <div className="fin-grid2">
+          <Field label="На сколько месяцев">
+            <div className="fin-seg" role="group" aria-label="Срок продления">
+              {[1, 2, 3, 6, 12].map(n => <button key={n} type="button" className={months === String(n) ? 'on' : ''} onClick={() => setMonths(String(n))}>{n}</button>)}
+              <input className="input fin-months" inputMode="numeric" value={months} onChange={e => setMonths(e.target.value)} aria-label="Другой срок, месяцев" />
+            </div>
+          </Field>
+          {q.remInt > 0 && <label className="fin-check wide"><input type="checkbox" checked={qInt} onChange={e => setQInt(e.target.checked)} /> Прибавить проценты {rub(q.remInt)} к сумме вклада{qInt ? '' : ' (иначе — выплатить их ' + ddmmyy(start) + ')'}</label>}
+        </div>
+        <p className="fin-quick-sum">Новый вклад: <b>{rub(amt)}</b>{end ? <> с {ddmmyy(start)} по {ddmmyy(end)}</> : ''} · {q.rate}% · {q.mode === 'Ежемесячно' ? '% ежемесячно' : '% в конце срока'}</p>
+        <p className="muted">Поменять срок этого же вклада (дали на 2 месяца, решили на 6) — кнопка «Изменить срок» у вклада. Нажали по ошибке — у нового вклада будет кнопка «Отменить продление».</p>
+        {err && <div className="fin-alert">{err}</div>}
+        <div className="fin-actions"><button className="btn" onClick={onClose}>Отмена</button><button className="btn btn-primary" disabled={busy || !end} onClick={save}><CheckIcon /> Продлить</button></div>
+      </Modal>
+    );
+  }
   return (
     <Modal title={title} onClose={onClose}>
       {dlg.kind === 'prolong' && <p className="muted">Старый вклад станет «Пролонгирован», его будущие выплаты уберутся из календаря. Новый вклад получит свой номер и график.</p>}
@@ -1155,13 +1185,6 @@ function ToTplForm({ ids, onClose, onSaved }: { ids: number[]; onClose: () => vo
   );
 }
 
-
-/** Текст подтверждения «Продлить на год»: сколько станет новым вкладом и с какой даты. */
-function prolongText(d: DealCalc, today: string): string {
-  const start = d.end >= today ? d.end : today;
-  return `Продлить вклад ${d.id} (${d.person}) на год?\n\nНовый вклад с ${ddmmyy(start)} на 12 мес. под ${d.rate}%: ${rub(Math.round(d.remBody + d.remInt))}`
-    + ` = тело ${rub(d.remBody)} + невыплаченные проценты ${rub(d.remInt)}.\n\nСтарый вклад станет «Пролонгирован», его выплаты уберутся из календаря, у нового появится свой график.`;
-}
 
 const RESP_PEOPLE = ['Александр', 'Дмитрий', 'Бухгалтер'];
 

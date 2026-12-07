@@ -70,7 +70,7 @@ process.env.CACHE_DIR = dir;
     check('выплата %: остаток процентов уменьшился', afterPay.remInt, 22000);
     const p = f.prolong({ id: 'INV-001', start: '2027-06-15', amount: 120000, rate: 22, term: 6, mode: 'В конце срока' }, 'проверка');
     check('пролонгация: новый вклад ссылается на старый', [p.id, p.fromId], ['INV-002', 'INV-001']);
-    check('пролонгация: старые будущие строки сняты, исполненная осталась', f.allOps().filter(o => o.key?.startsWith('INV-001#')).map(o => o.status), ['Исполнено']);
+    check('пролонгация без прибавки процентов: старые строки сняты, исполненная осталась, невыплаченные 22 000 % — строкой к выплате', f.allOps().filter(o => o.key?.startsWith('INV-001#')).map(o => [o.status, o.key?.endsWith('%end') ? o.plan : null]), [['Исполнено', null], ['План', 22000]]);
     check('пролонгация: старый вклад закрыт', f.dealsCalc().find(x => x.id === 'INV-001')!.status, 'Пролонгирован');
     f.addMove({ dealId: 'INV-002', kind: 'Возврат тела', date: '2027-12-15', amount: 120000 }, 'проверка');
     check('полный возврат: вклад «Возвращён», будущих строк нет', [f.dealsCalc().find(x => x.id === 'INV-002')!.status, f.allOps().filter(o => o.key?.startsWith('INV-002#') && o.status !== 'Исполнено').length], ['Возвращён', 0]);

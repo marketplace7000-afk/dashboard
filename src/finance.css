@@ -527,3 +527,5 @@
 
 /* 04.12: «Продлить на год» в строке возврата вклада */
 .sa.fin .fin-tools .fin-prolong { font-size: var(--sa-small); white-space: nowrap; color: var(--accent, inherit); }
+.sa.fin .fin-months { width: 80px; margin-left: 8px; }
+.sa.fin .fin-quick-sum { font-size: var(--sa-em); margin: 14px 0 6px; }

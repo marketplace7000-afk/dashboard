@@ -529,3 +529,60 @@
 .sa.fin .fin-tools .fin-prolong { font-size: var(--sa-small); white-space: nowrap; color: var(--accent, inherit); }
 .sa.fin .fin-months { width: 80px; margin-left: 8px; }
 .sa.fin .fin-quick-sum { font-size: var(--sa-em); margin: 14px 0 6px; }
+
+/* 07.12: вкладка «Финансы» — полоса вкладок закреплена под шапкой кабинета; календарь — под ней */
+@media (min-width: 901px) {
+  .sa.fin { --fin-tabs-h: 62px; }
+  .fin-tabs { position: sticky; top: 66px; z-index: 26; background: var(--bg, #fff); flex-wrap: nowrap; height: var(--fin-tabs-h); box-sizing: border-box;
+    padding: 8px 0 10px; margin-top: -8px; box-shadow: 0 8px 12px -10px rgba(16, 24, 40, .25); }
+  .fin-caltop { top: calc(66px + var(--fin-tabs-h)); }
+  .fin-day { scroll-margin-top: 360px; }
+}
+
+/* 07.12: вклады столбцами */
+.fin-person .fin-deal-head, .fin-person .fin-deal {
+  display: grid; grid-template-columns: minmax(250px, 2.4fr) minmax(130px, 1fr) minmax(110px, .85fr) minmax(70px, .55fr) minmax(70px, .55fr) minmax(110px, .85fr) minmax(150px, 1fr);
+  column-gap: 16px; align-items: center;
+}
+.fin-person .fin-deal-head { padding: 0 20px 6px; color: var(--muted); font-size: var(--sa-small); font-weight: 500; text-align: center; }
+.fin-person .fin-deal-head span:first-child { text-align: left; }
+.fin-person .fin-deal { padding: 14px 20px; row-gap: 10px; }
+.fin-person .fin-deal.late { padding: 14px 20px; background: #fdecec; border-color: #f3c3c3; }
+.fin-person .fin-deal.soon { background: #fff7e0; border-color: #f1d58a; }
+.fin-dc { display: flex; flex-direction: column; align-items: center; gap: 4px; text-align: center; font-size: var(--sa-body); font-variant-numeric: tabular-nums; min-width: 0; overflow-wrap: anywhere; }
+.fin-dc .l { display: none; }
+.fin-dc.num b { font-size: var(--sa-em); }
+.fin-dc.bad { color: var(--bad, #c62828); font-weight: 600; }
+.fin-dc.warn { color: #9a6700; font-weight: 600; }
+.fin-deal-name { align-self: center; }
+.fin-badge { display: inline-block; width: fit-content; font-size: var(--sa-small); font-weight: 600; padding: 2px 10px; border-radius: 999px; }
+.fin-badge.warn { background: #fde7a8; color: #7a5200; }
+.fin-badge.bad { background: #f8caca; color: #8f1d1d; }
+.fin-deal-foot { grid-column: 1 / -1; display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px 18px; padding-top: 10px; border-top: 1px dashed var(--fin-panel-b, #e3e6ec); }
+.fin-deal-info { display: flex; flex-wrap: wrap; gap: 4px 22px; font-size: var(--sa-cap); min-width: 0; }
+.sa.fin .fin-person .fin-deal-act { display: flex; flex-wrap: wrap; gap: 8px; justify-content: flex-end; max-width: none; margin-left: auto; }
+.fin-inv-hint { margin: 0; font-size: var(--sa-small); }
+@media (max-width: 1100px) {
+  .fin-person .fin-deal-head { display: none; }
+  .fin-person .fin-deal { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .fin-person .fin-deal-name { grid-column: 1 / -1; }
+  .fin-dc { align-items: flex-start; text-align: left; }
+  .fin-dc .l { display: block; color: var(--muted); font-size: var(--sa-small); }
+  .sa.fin .fin-person .fin-deal-act { justify-content: flex-start; }
+}
+@media (max-width: 600px) {
+  .fin-person .fin-deal { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+.fin-person .fin-deal-head span { white-space: nowrap; }
+.fin-dc b { white-space: nowrap; } .fin-deal-name > .muted { overflow-wrap: normal; }
+/* 07.12: на телефоне вкладки — одна строка с прокруткой вбок, закреплена под шапкой */
+@media (max-width: 900px) {
+  .fin-tabs { position: sticky; top: calc(62px + var(--av-tg-top, 0px)); z-index: 26; background: var(--bg, #fff); flex-wrap: nowrap; overflow-x: auto;
+    scrollbar-width: none; padding: 8px 0; box-shadow: 0 8px 12px -10px rgba(16, 24, 40, .25); }
+  .fin-tabs::-webkit-scrollbar { display: none; }
+  .fin-tabs button { flex: 0 0 auto; white-space: nowrap; }
+}
+/* на телефоне .main/.content обрезают вбок через overflow-x: hidden и этим ломают «закрепление»; в «Финансах» — clip (обрезает так же, но не мешает) */
+@media (max-width: 900px) {
+  .main:has(.sa.fin), .content:has(.sa.fin) { overflow-x: clip; overflow-y: visible; }
+}

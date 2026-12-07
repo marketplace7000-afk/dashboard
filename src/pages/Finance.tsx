@@ -663,35 +663,53 @@ function InvestorsTab({ meta, onOpenMonth }: { meta: Meta; onOpenMonth: (m: stri
         <div className="fin-seg" role="group" aria-label="Порядок инвесторов">{INV_SORTS.map(([k, t]) => <button key={k} className={sort === k ? 'on' : ''} onClick={() => setSort(k)}>{t}</button>)}</div>
         <label className="fin-check"><input type="checkbox" checked={closed} onChange={e => setClosed(e.target.checked)} /> Показывать закрытые</label>
       </div>
+      <p className="muted fin-inv-hint">Жёлтым — вклады, у которых срок кончается в ближайший месяц, красным — срок уже прошёл. «Отменить продление» есть только у вклада, созданного кнопкой «Продлить», пока по нему ничего не выплачено.</p>
       {groups.map(g => (
         <div key={g.p} className="card fin-person">
           <div className="fin-person-h"><h2>{g.p}</h2><span className="muted">{g.list.length} вкл.</span><span className="fin-spacer" />
             {g.owed > 0 && <span>должны <b>{rub(g.owed)}</b></span>}{g.next && <span className="muted">ближайший возврат {ddmmyy(g.next)}</span>}</div>
-          <div className="fin-deals">{g.list.map(d => {
-            const late = d.status === 'Действует' && d.end < data.today;
+          {/* 07.12: вклады столбцами — сумма, дата вклада, срок, ставка, дата возврата, остаток; ниже — проценты, выплачено, комментарий и кнопки */}
+          <div className="fin-deals">
+            <div className="fin-deal-head" aria-hidden="true">
+              <span>Вклад</span><span>Сумма вклада</span><span>Дата вклада</span><span>Срок</span><span>Ставка</span><span>Дата возврата</span><span>Осталось</span>
+            </div>
+            {g.list.map(d => {
+            const act = d.status === 'Действует';
+            const left = Math.round((Date.parse(d.end) - Date.parse(data.today)) / 86_400_000);
+            const late = act && left < 0;
+            const soon = act && !late && left <= 31;
+            const parent = d.fromId ? data.deals.find(x => x.id === d.fromId) : undefined;
+            const canUndo = act && !!parent && parent.status === 'Пролонгирован' && d.moves.every(m => m.kind === 'Вклад получен');
             return (
-              <div key={d.id} className={`fin-deal ${d.status !== 'Действует' ? 'closed' : ''} ${late ? 'late' : ''}`}>
+              <div key={d.id} className={`fin-deal ${act ? '' : 'closed'} ${late ? 'late' : ''} ${soon ? 'soon' : ''}`}>
                 <div className="fin-deal-name">
                   <button className="fin-link" onClick={() => setOpen(open === d.id ? null : d.id)}>{open === d.id ? <CaretUpIcon size={14} /> : <CaretDownIcon size={14} />} {d.name}</button>
                   <span className="muted">{d.id}{d.fromId ? ` · продление ${d.fromId}` : ''}</span>
+                  {late && <span className="fin-badge bad">срок прошёл {ddmmyy(d.end)}</span>}
+                  {soon && <span className="fin-badge warn">{left === 0 ? 'срок кончается сегодня' : `до конца срока ${left} дн.`}</span>}
                 </div>
-                <div className="fin-deal-terms">
-                  <span><b>{rub(d.amount)}</b> · {d.rate}% · {d.term} мес.</span>
-                  <span className="muted">{ddmmyy(d.start)} → <span className={late ? 'bad' : ''}>{ddmmyy(d.end)}</span>{late ? ' · срок прошёл' : ''}</span>
-                  <span className="muted">{d.mode === 'Ежемесячно' ? `% ежемесячно по ${rub(d.monthly)}` : '% в конце срока'} · выплачено {rub(d.paidInt)}</span>
+                <div className="fin-dc num"><span className="l">Сумма вклада</span><b>{rub(d.amount)}</b></div>
+                <div className="fin-dc"><span className="l">Дата вклада</span>{ddmmyy(d.start)}</div>
+                <div className="fin-dc"><span className="l">Срок</span>{d.term} мес.</div>
+                <div className="fin-dc"><span className="l">Ставка</span>{d.rate}%</div>
+                <div className={`fin-dc ${late ? 'bad' : soon ? 'warn' : ''}`}><span className="l">Дата возврата</span>{ddmmyy(d.end)}</div>
+                <div className="fin-dc num"><span className="l">Осталось</span><b>{rub(d.owed)}</b><span className={`fin-pill ${act ? 'conf' : 'done'}`}>{d.status}</span></div>
+                <div className="fin-deal-foot">
+                  <div className="fin-deal-info">
+                    <span>{d.mode === 'Ежемесячно' ? `Проценты ежемесячно по ${rub(d.monthly)}` : `Проценты в конце срока: ${rub(d.totalInt)}`}</span>
+                    <span>Выплачено процентов: <b>{rub(d.paidInt)}</b>{d.returned > 0 ? <> · возвращено тела: <b>{rub(d.returned)}</b></> : null}</span>
+                    {d.comment && <span className="muted">{d.comment}</span>}
+                  </div>
+                  {act && <div className="fin-deal-act">
+                    <button className="btn btn-sm" onClick={() => setDlg({ kind: 'pay', d })}>Выплатить %</button>
+                    <button className="btn btn-sm" onClick={() => setDlg({ kind: 'return', d })}>Вернуть</button>
+                    <button className="btn btn-sm btn-primary" title="Новый вклад после окончания этого: выберите на сколько месяцев; проценты можно прибавить к телу" onClick={() => setDlg({ kind: 'quick', d })}>Продлить</button>
+                    <button className="btn btn-sm" title="Поменять срок, сумму, ставку этого же вклада (например, дали на 2 месяца, решили на 6)" onClick={() => setDlg({ kind: 'edit', d })}><PencilSimpleIcon /> Изменить срок</button>
+                    {canUndo && <button className="btn btn-sm" title={`Этот вклад — продление ${d.fromId}. Нажали «Продлить» по ошибке — вернуть ${d.fromId} как был`} onClick={() => void unprolong(d)}>Отменить продление</button>}
+                  </div>}
                 </div>
-                <div className="fin-deal-owed"><span className="muted">осталось</span><b>{rub(d.owed)}</b><span className={`fin-pill ${d.status === 'Действует' ? 'conf' : 'done'}`}>{d.status}</span></div>
-                <div className="fin-deal-act">{d.status === 'Действует' && <>
-                  <button className="btn btn-sm" onClick={() => setDlg({ kind: 'pay', d })}>Выплатить %</button>
-                  <button className="btn btn-sm" onClick={() => setDlg({ kind: 'return', d })}>Вернуть</button>
-                  <button className="btn btn-sm btn-primary" title="Новый вклад после окончания этого: выберите на сколько месяцев; проценты можно прибавить к телу" onClick={() => setDlg({ kind: 'quick', d })}>Продлить</button>
-                  <button className="btn btn-sm" title="Поменять срок, сумму, ставку этого же вклада (например, дали на 2 месяца, решили на 6)" onClick={() => setDlg({ kind: 'edit', d })}><PencilSimpleIcon /> Изменить срок</button>
-                  {d.fromId && d.moves.every(m => m.kind === 'Вклад получен') && data.deals.find(x => x.id === d.fromId)?.status === 'Пролонгирован' &&
-                    <button className="btn btn-sm" title="Нажали «Продлить» по ошибке — вернуть прежний вклад как был" onClick={() => void unprolong(d)}>Отменить продление</button>}
-                </>}</div>
                 {open === d.id && <div className="fin-deal-moves">
                   {d.moves.length ? <ul>{d.moves.map(m => <li key={m.id}><span>{ddmmyy(m.date)}</span><span>{m.kind}</span><b>{rub(m.amount)}</b><span className="muted">{m.comment}</span></li>)}</ul> : <span className="muted">Движений нет</span>}
-                  {d.comment && <div className="muted">{d.comment}</div>}
                 </div>}
               </div>);
           })}</div>

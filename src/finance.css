@@ -636,3 +636,23 @@
   .fin-day:not(.fin-tpl) > header .fin-fold-n { flex-basis: 100%; padding-left: 2px; }
   .fin-day:not(.fin-tpl) > header .fin-fold-n:empty { display: none; }
 }
+
+/* 10.12: «Выплата по вкладу» — выбор: проценты / тело / всё; «История» вклада */
+.fin-payopts { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; margin: 6px 0 14px; }
+.sa.fin .fin-payopt, .fin-payopt { display: flex; flex-direction: column; align-items: flex-start; gap: 4px; padding: 12px 14px; border: 1px solid var(--border); border-radius: 12px; background: #fff; cursor: pointer; font: inherit; text-align: left; }
+.fin-payopt b { font-size: var(--sa-body); }
+.fin-payopt span { font-size: var(--sa-small); color: var(--muted); font-variant-numeric: tabular-nums; }
+.fin-payopt.on { border: 2px solid var(--accent); background: var(--accent-soft); padding: 11px 13px; }
+.fin-payopt:disabled { opacity: .5; cursor: default; }
+.fin-hist { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; max-height: 60vh; overflow-y: auto; }
+.fin-hist li { display: grid; grid-template-columns: 150px minmax(0, 1fr) auto; gap: 12px; align-items: center; padding: 10px 4px; border-top: 1px solid var(--bg-3, #eef1f5); }
+.fin-hist li:first-child { border-top: 0; }
+.fin-hist .t { font-size: var(--sa-small); color: var(--muted); font-variant-numeric: tabular-nums; display: flex; flex-direction: column; }
+.fin-hist .x { font-size: var(--sa-cap); overflow-wrap: anywhere; display: flex; flex-direction: column; gap: 2px; }
+.fin-hist small { font-size: var(--sa-small); color: var(--muted); }
+.fin-hist li.undone .x { color: var(--muted); text-decoration: line-through; }
+@media (max-width: 640px) {
+  .fin-payopts { grid-template-columns: 1fr; }
+  .fin-hist li { grid-template-columns: minmax(0, 1fr) auto; }
+  .fin-hist .t { grid-column: 1 / -1; flex-direction: row; gap: 8px; }
+}

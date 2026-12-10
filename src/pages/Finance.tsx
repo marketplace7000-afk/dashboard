@@ -780,7 +780,7 @@ function OpForm({ op, meta, onClose, onSaved, tplBlock }: { op: Partial<FinOp>; 
 }
 
 // ═══ Инвесторы ═════════════════════════════════════════════════════════════
-type DealDialog = { kind: 'new' } | { kind: 'edit'; d: DealCalc } | { kind: 'pay'; d: DealCalc } | { kind: 'return'; d: DealCalc } | { kind: 'prolong'; d: DealCalc } | { kind: 'quick'; d: DealCalc };
+type DealDialog = { kind: 'new' } | { kind: 'edit'; d: DealCalc } | { kind: 'pay'; d: DealCalc } | { kind: 'return'; d: DealCalc } | { kind: 'prolong'; d: DealCalc } | { kind: 'quick'; d: DealCalc } | { kind: 'payout'; d: DealCalc };
 type InvSort = 'owed' | 'date' | 'new' | 'abc';
 const INV_SORTS: Array<[InvSort, string]> = [['owed', 'По сумме'], ['date', 'По дате возврата'], ['new', 'Новые сверху'], ['abc', 'А–Я']];
 function InvestorsTab({ meta, onOpenMonth }: { meta: Meta; onOpenMonth: (m: string) => void }) {
@@ -790,6 +790,7 @@ function InvestorsTab({ meta, onOpenMonth }: { meta: Meta; onOpenMonth: (m: stri
   const setSort = (v: InvSort) => { setSortRaw(v); try { localStorage.setItem('fin.invSort', v); } catch { /* не запомнится */ } };
   const [closed, setClosed] = useState(false);
   const [dlg, setDlg] = useState<DealDialog | null>(null);
+  const [hist, setHist] = useState<DealCalc | null>(null);
   const [open, setOpen] = useState<string | null>(null);
   const groups = useMemo(() => {
     const m = new Map<string, DealCalc[]>();
@@ -866,13 +867,14 @@ function InvestorsTab({ meta, onOpenMonth }: { meta: Meta; onOpenMonth: (m: stri
                     <span>Выплачено процентов: <b>{rub(d.paidInt)}</b>{d.returned > 0 ? <> · возвращено тела: <b>{rub(d.returned)}</b></> : null}</span>
                     {d.comment && <span className="muted">{d.comment}</span>}
                   </div>
-                  {act && <div className="fin-deal-act">
-                    <button className="btn btn-sm" onClick={() => setDlg({ kind: 'pay', d })}>Выплатить %</button>
-                    <button className="btn btn-sm" onClick={() => setDlg({ kind: 'return', d })}>Вернуть</button>
-                    <button className="btn btn-sm btn-primary" title="Новый вклад после окончания этого: выберите на сколько месяцев; проценты можно прибавить к телу" onClick={() => setDlg({ kind: 'quick', d })}>Продлить</button>
-                    <button className="btn btn-sm" title="Поменять срок, сумму, ставку этого же вклада (например, дали на 2 месяца, решили на 6)" onClick={() => setDlg({ kind: 'edit', d })}><PencilSimpleIcon /> Изменить срок</button>
+                  {/* 10.12: понятные кнопки — выплата (проценты / тело / всё), продление, правка условий, история с отменой */}
+                  <div className="fin-deal-act">
+                    {act && <button className="btn btn-sm btn-primary" title="Выплатить проценты, тело вклада или всё сразу — строки календаря станут «Исполнено», при полной выплате вклад закроется" onClick={() => setDlg({ kind: 'payout', d })}>Выплата по вкладу</button>}
+                    {act && <button className="btn btn-sm" title="Новый вклад после окончания этого: срок, ставка, проценты каждый месяц или в конце; проценты можно прибавить к телу" onClick={() => setDlg({ kind: 'quick', d })}>Продлить</button>}
+                    {act && <button className="btn btn-sm" title="Исправить условия этого вклада: сумму, дату, срок, ставку, порядок процентов" onClick={() => setDlg({ kind: 'edit', d })}><PencilSimpleIcon /> Изменить вклад</button>}
+                    <button className="btn btn-sm" title="Все действия с вкладом; нажали что-то по ошибке — «Отменить»" onClick={() => setHist(d)}>История</button>
                     {canUndo && <button className="btn btn-sm" title={`Этот вклад — продление ${d.fromId}. Нажали «Продлить» по ошибке — вернуть ${d.fromId} как был`} onClick={() => void unprolong(d)}>Отменить продление</button>}
-                  </div>}
+                  </div>
                 </div>
                 {open === d.id && <div className="fin-deal-moves">
                   {d.moves.length ? <ul>{d.moves.map(m => <li key={m.id}><span>{ddmmyy(m.date)}</span><span>{m.kind}</span><b>{rub(m.amount)}</b><span className="muted">{m.comment}</span></li>)}</ul> : <span className="muted">Движений нет</span>}
@@ -882,8 +884,92 @@ function InvestorsTab({ meta, onOpenMonth }: { meta: Meta; onOpenMonth: (m: stri
         </div>
       ))}
       {invToast && <div className="fin-toast">{invToast}</div>}
-      {dlg && <DealForm dlg={dlg} meta={meta} today={data.today} onClose={() => setDlg(null)} onSaved={() => { setDlg(null); void reload(); void opsLoad.reload(); }} />}
+      {dlg && dlg.kind === 'payout' && <PayForm d={dlg.d} today={data.today} onClose={() => setDlg(null)} onSaved={m => { setDlg(null); setInvToast(m); void reload(); void opsLoad.reload(); }} />}
+      {dlg && dlg.kind !== 'payout' && <DealForm dlg={dlg} meta={meta} today={data.today} onClose={() => setDlg(null)} onSaved={() => { setDlg(null); void reload(); void opsLoad.reload(); }} />}
+      {hist && <DealHistory d={hist} onClose={() => setHist(null)} onChanged={m => { setInvToast(m); void reload(); void opsLoad.reload(); }} />}
     </div>
+  );
+}
+
+/** 10.12: выплата по вкладу — проценты, тело или всё сразу. Больше остатка не даст (сервер тоже проверяет). */
+function PayForm({ d, today, onClose, onSaved }: { d: DealCalc; today: string; onClose: () => void; onSaved: (msg: string) => void }) {
+  type What = 'int' | 'body' | 'all';
+  const intDef = Math.round(d.mode === 'Ежемесячно' && d.monthly > 0 ? Math.min(d.monthly, d.remInt) : d.remInt);
+  const [what, setWhatRaw] = useState<What>(d.remInt > 0.5 ? 'int' : 'body');
+  const [amount, setAmount] = useState(String(d.remInt > 0.5 ? intDef : Math.round(d.remBody)));
+  const [date, setDate] = useState(today); const [comment, setComment] = useState('');
+  const [err, setErr] = useState(''); const [busy, setBusy] = useState(false);
+  const setWhat = (w: What) => { setWhatRaw(w); setErr(''); setAmount(String(w === 'int' ? intDef : w === 'body' ? Math.round(d.remBody) : Math.round(d.remBody + d.remInt))); };
+  const num = (s: string) => Number(s.replace(/\s/g, '').replace(',', '.'));
+  const a = num(amount);
+  const int = what === 'int' ? a : what === 'all' ? d.remInt : 0, bod = what === 'body' ? a : what === 'all' ? d.remBody : 0;
+  const leftInt = Math.max(0, d.remInt - int), leftBody = Math.max(0, d.remBody - bod);
+  const over = what === 'int' ? a > d.remInt + 1 : what === 'body' ? a > d.remBody + 1 : false;
+  const save = async () => {
+    if (!(int + bod > 0)) { setErr('Укажите сумму'); return; }
+    if (over) { setErr(`Больше остатка выплатить нельзя: осталось ${rub(what === 'int' ? d.remInt : d.remBody)}`); return; }
+    setBusy(true);
+    try {
+      await apiPost('/api/finance/investors/pay', { dealId: d.id, date, interest: Math.round(int * 100) / 100, body: Math.round(bod * 100) / 100, comment });
+      onSaved(leftInt + leftBody <= 1 ? `${d.name}: выплачено всё, вклад закрыт` : `${d.name}: выплата ${rub(int + bod)} записана`);
+    } catch (e) { setErr(errText(e)); } finally { setBusy(false); }
+  };
+  const opt = (w: What, label: string, left: number) => (
+    <button type="button" className={`fin-payopt ${what === w ? 'on' : ''}`} disabled={left <= 0.5} onClick={() => setWhat(w)}>
+      <b>{label}</b><span>{left > 0.5 ? `осталось ${rub(left)}` : 'уже выплачено'}</span>
+    </button>);
+  return (
+    <Modal title={`Выплата по вкладу · ${d.name}`} onClose={onClose}>
+      <p className="muted">{d.id} · {rub(d.amount)} · {d.rate}% · {d.mode === 'Ежемесячно' ? `проценты ежемесячно по ${rub(d.monthly)}` : 'проценты в конце срока'} · до {ddmmyy(d.end)}.
+        Уже выплачено: проценты {rub(d.paidInt)}{d.returned > 0 ? <>, тело {rub(d.returned)}</> : null}.</p>
+      <div className="fin-payopts" role="group" aria-label="Что выплачиваем">
+        {opt('int', 'Проценты', d.remInt)}
+        {opt('body', 'Тело вклада', d.remBody)}
+        {opt('all', 'Всё и закрыть вклад', d.remBody + d.remInt)}
+      </div>
+      <div className="fin-grid2">
+        <Field label="Сумма, ₽">{what === 'all'
+          ? <input className="input" value={`${nf0.format(Math.round(d.remBody + d.remInt))}`} disabled />
+          : <input className="input" inputMode="decimal" value={amount} onChange={e => setAmount(e.target.value)} />}</Field>
+        <Field label="Дата выплаты"><input className="input" type="date" value={date} onChange={e => setDate(e.target.value)} /></Field>
+        <Field label="Комментарий" wide><input className="input" value={comment} onChange={e => setComment(e.target.value)} /></Field>
+      </div>
+      <p className="fin-quick-sum">{leftInt + leftBody <= 1 ? <>После выплаты вклад <b>закроется</b> — всё выплачено.</> : <>После выплаты останется: тело <b>{rub(leftBody)}</b>, проценты <b>{rub(leftInt)}</b>.</>}</p>
+      <p className="muted">Строки этого вклада в календаре станут «Исполнено». Нажали по ошибке — «История» у вклада → «Отменить».</p>
+      {over && <div className="fin-alert">Больше остатка выплатить нельзя: осталось {rub(what === 'int' ? d.remInt : d.remBody)}.</div>}
+      {err && <div className="fin-alert">{err}</div>}
+      <div className="fin-actions"><button className="btn" onClick={onClose}>Отмена</button><button className="btn btn-primary" disabled={busy || over} onClick={save}><CheckIcon /> Выплатить</button></div>
+    </Modal>
+  );
+}
+
+/** 10.12: история вклада — все действия (выплаты, правки, продления, отметки в календаре) и «Отменить». */
+type DealEvent = { id: number; ts: string; who: string; action: string; text: string; canUndo: boolean; undone: boolean; why?: string };
+function DealHistory({ d, onClose, onChanged }: { d: DealCalc; onClose: () => void; onChanged: (msg: string) => void }) {
+  const h = useLoad<{ events: DealEvent[] }>(`/api/finance/investors/history?id=${encodeURIComponent(d.id)}`);
+  const [err, setErr] = useState(''); const [busy, setBusy] = useState<number | null>(null);
+  const undo = async (ev: DealEvent) => {
+    if (!window.confirm(`Отменить действие?\n\n${ev.text}\n\nВклад и строки календаря вернутся как были до него.`)) return;
+    setBusy(ev.id); setErr('');
+    try { await apiPost('/api/finance/investors/undo', { dealId: d.id, logId: ev.id }); onChanged(`Отменено: ${ev.text}`); void h.reload(); }
+    catch (e) { setErr(errText(e)); } finally { setBusy(null); }
+  };
+  const when = (ts: string) => new Date(ts).toLocaleString('ru-RU', { timeZone: 'Europe/Moscow', day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit' }).replace(',', '');
+  return (
+    <Modal title={`История · ${d.name} (${d.id})`} onClose={onClose}>
+      <p className="muted">Сверху — последние действия. «Отменить» возвращает вклад и строки календаря как было до этого действия; сама отмена тоже остаётся в истории.</p>
+      {h.err && <div className="fin-alert">История не загрузилась: {h.err}</div>}
+      {err && <div className="fin-alert">{err}</div>}
+      {!h.data ? <div className="muted">Загружаю…</div> : !h.data.events.length ? <div className="muted">Действий пока нет.</div> : (
+        <ul className="fin-hist">{h.data.events.map(ev => (
+          <li key={ev.id} className={ev.undone ? 'undone' : ''}>
+            <span className="t">{when(ev.ts)}<small>{ev.who}</small></span>
+            <span className="x">{ev.text}{ev.why && <small>{ev.why}</small>}</span>
+            <span className="b">{ev.undone ? <span className="fin-pill done">отменено</span>
+              : ev.canUndo ? <button className="btn btn-sm" disabled={busy !== null} onClick={() => void undo(ev)}>{busy === ev.id ? 'Отменяю…' : 'Отменить'}</button> : null}</span>
+          </li>))}</ul>)}
+      <div className="fin-actions"><button className="btn" onClick={onClose}>Закрыть</button></div>
+    </Modal>
   );
 }
 
@@ -896,7 +982,7 @@ function DealForm({ dlg, meta, today, onClose, onSaved }: { dlg: DealDialog; met
   });
   const [err, setErr] = useState(''); const [busy, setBusy] = useState(false);
   const num = (s: string) => Number(s.replace(/\s/g, '').replace(',', '.'));
-  const title = { new: 'Новый вклад', edit: `Изменить вклад ${d?.id}`, pay: `Выплата процентов · ${d?.name}`, return: `Возврат вклада · ${d?.name}`, prolong: `Продлить вклад · ${d?.name}`, quick: `Продлить вклад · ${d?.person}` }[dlg.kind];
+  const title = { new: 'Новый вклад', edit: `Изменить вклад ${d?.id}`, pay: `Выплата процентов · ${d?.name}`, return: `Возврат вклада · ${d?.name}`, prolong: `Продлить вклад · ${d?.name}`, quick: `Продлить вклад · ${d?.person}`, payout: '' }[dlg.kind];
   const [months, setMonths] = useState('12'); const [qInt, setQInt] = useState(true);
   // 10.12: при продлении можно сменить ставку и порядок выплаты процентов
   const [qRate, setQRate] = useState(String(d?.rate ?? '')); const [qMode, setQMode] = useState<DealCalc['mode']>(d?.mode ?? 'Ежемесячно');

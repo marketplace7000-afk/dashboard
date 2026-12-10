@@ -162,12 +162,15 @@ const rowMove = (r: any): InvestorMove => ({ id: r.id, date: r.date, dealId: r.d
  * Раньше они не попадали в выплаченное, и в конце срока вставала лишняя строка «остаток процентов».
  * Строки, отмеченные кнопкой, уже есть в fin_move (у них в комментарии «лист «Инвесторы»») — их не считаем второй раз.
  */
-const calendarIntMoves = (): InvestorMove[] => (finDb().prepare(`SELECT id, date, key, plan, fact, comment FROM fin_op WHERE status = 'Исполнено' AND key LIKE 'INV-%' AND cat = 'Инвестор — проценты'`).all() as any[])
-  .filter(r => String(r.key).includes('#%') && !String(r.comment ?? '').includes('лист «Инвесторы»'))
-  .map(r => ({ id: -r.id, date: r.date, dealId: String(r.key).split('#')[0], kind: 'Проценты' as MoveKind, amount: Number(r.fact ?? r.plan) || 0, comment: 'отмечено «Исполнено» в календаре', source: 'Календарь' }));
+const calendarIntMoves = (): InvestorMove[] => (finDb().prepare(`SELECT id, date, key, plan, fact, comment FROM fin_op WHERE status = 'Исполнено' AND key LIKE 'INV-%'`).all() as any[])
+  .filter(r => !/выплачено \d\d\.\d\d \(лист «Инвесторы»\)/.test(String(r.comment ?? '')) && (String(r.key).includes('#%') || String(r.key).endsWith('#body')))
+  .map(r => ({ id: -r.id, date: r.date, dealId: String(r.key).split('#')[0], kind: (String(r.key).endsWith('#body') ? 'Возврат тела' : 'Проценты') as MoveKind,
+    amount: Number(r.fact ?? r.plan) || 0, comment: 'отмечено «Исполнено» в календаре', source: 'Календарь' }));
 export function dealsCalc(): DealCalc[] {
   const moves = [...finDb().prepare('SELECT * FROM fin_move ORDER BY date, id').all().map(rowMove), ...calendarIntMoves()];
-  return finDb().prepare('SELECT * FROM fin_deal ORDER BY id').all().map(rowDeal).map((d: InvestorDeal) => dealCalc(d, moves));
+  // 10.12: тело и проценты выплачены полностью (кнопкой или отметкой «Исполнено» в календаре) — вклад закрыт
+  return finDb().prepare('SELECT * FROM fin_deal ORDER BY id').all().map(rowDeal).map((d: InvestorDeal) => dealCalc(d, moves))
+    .map((c: DealCalc) => (c.status === 'Действует' && c.returned >= c.amount - 0.5 && c.remInt <= 0.5 ? { ...c, status: 'Возвращён' as const, remBody: 0, remInt: 0, owed: 0 } : c));
 }
 const rowLoan = (r: any): Loan => ({ id: r.id, lender: r.lender, contract: r.contract, purpose: r.purpose, issued: r.issued, amount: r.amount, received: r.received, price: r.price,
   term: r.term, how: r.how, payment: r.payment, debt: r.debt, lastDate: r.last_date, status: r.status, comment: r.comment });
@@ -656,24 +659,142 @@ export function saveDeal(body: any, who: string, opts: { received?: boolean } = 
   return dealsCalc().find(x => x.id === id)!;
 }
 
-/** Выплата процентов / возврат тела: движение + отметка строки календаря + пересборка графика. */
-export function addMove(body: any, who: string): DealCalc {
+/**
+ * Выплата по вкладу (10.12): проценты и/или тело одним действием. Больше остатка выплатить нельзя — так случайное второе
+ * нажатие не задвоит выплату. Ближайшая неисполненная строка календаря становится «Исполнено»; всё выплачено — вклад «Возвращён».
+ * В журнал (deal.pay) пишется всё, что нужно для отмены: номера движений, строки календаря до правки, статус вклада.
+ */
+export function payDeal(body: any, who: string): DealCalc {
   const dealId = String(body?.dealId ?? ''); const deal = finDb().prepare('SELECT * FROM fin_deal WHERE id = ?').get(dealId); if (!deal) throw new Error('вклад не найден');
-  const kind = body?.kind as MoveKind; if (!['Проценты', 'Возврат тела', 'Вклад получен'].includes(kind)) throw new Error('что это за движение?');
-  if (!isDate(body?.date)) throw new Error('укажите дату'); const amount = Number(body.amount); if (!(amount > 0)) throw new Error('сумма — больше нуля');
+  if (!isDate(body?.date)) throw new Error('укажите дату');
+  const c0 = dealsCalc().find(x => x.id === dealId)!;
+  if (c0.status !== 'Действует') throw new Error(`вклад уже ${c0.status === 'Возвращён' ? 'закрыт — тело и проценты выплачены' : c0.status.toLowerCase()}`);
+  const int = Math.round(Number(body?.interest ?? 0) * 100) / 100, bod = Math.round(Number(body?.body ?? 0) * 100) / 100;
+  if (!(int >= 0) || !(bod >= 0) || int + bod <= 0) throw new Error('укажите сумму выплаты');
+  const r = (n: number) => `${Math.round(n).toLocaleString('ru-RU')} ₽`;
+  if (int > c0.remInt + 1) throw new Error(c0.remInt <= 0.5 ? `проценты уже выплачены полностью (${r(c0.paidInt)})` : `по процентам осталось ${r(c0.remInt)} — больше выплатить нельзя`);
+  if (bod > c0.remBody + 1) throw new Error(c0.remBody <= 0.5 ? 'тело вклада уже возвращено' : `тела вклада осталось ${r(c0.remBody)} — больше выплатить нельзя`);
+  const comment = String(body.comment ?? '').slice(0, 500);
+  const parts: Array<{ kind: MoveKind; amount: number; moveId: number; opBefore: FinOp | null }> = [];
   tx(() => {
-    finDb().prepare('INSERT INTO fin_move (date, deal_id, kind, amount, comment, source) VALUES (?, ?, ?, ?, ?, ?)').run(body.date, dealId, kind, amount, String(body.comment ?? '').slice(0, 500), who);
-    // ближайшая неисполненная строка этого вида → «Исполнено» с фактом
-    const pfx = kind === 'Проценты' ? `${dealId}#%` : `${dealId}#body`;
-    const row = finDb().prepare(`SELECT * FROM fin_op WHERE key LIKE ? AND status NOT IN ('Исполнено','Отменено') ORDER BY date LIMIT 1`).get(kind === 'Проценты' ? pfx + '%' : pfx);
-    if (kind !== 'Вклад получен' && row) finDb().prepare(`UPDATE fin_op SET status='Исполнено', fact=?, date=?, comment=?, updated_at=?, updated_by=? WHERE id=?`)
-      .run(amount, body.date, [row.comment, `выплачено ${body.date.slice(8, 10)}.${body.date.slice(5, 7)} (лист «Инвесторы»)`].filter(Boolean).join('; '), now(), who, row.id);
+    for (const [kind, amount] of [['Проценты', int], ['Возврат тела', bod]] as Array<[MoveKind, number]>) {
+      if (amount <= 0) continue;
+      const ins = finDb().prepare('INSERT INTO fin_move (date, deal_id, kind, amount, comment, source) VALUES (?, ?, ?, ?, ?, ?)').run(body.date, dealId, kind, amount, comment, who);
+      // ближайшая неисполненная строка этого вида → «Исполнено» с фактом
+      const row = kind === 'Проценты'
+        ? finDb().prepare(`SELECT * FROM fin_op WHERE key LIKE ? ESCAPE '\\' AND status NOT IN ('Исполнено','Отменено') ORDER BY date LIMIT 1`).get(`${dealId}#\\%%`)
+        : finDb().prepare(`SELECT * FROM fin_op WHERE key = ? AND status NOT IN ('Исполнено','Отменено')`).get(`${dealId}#body`);
+      const opBefore = row ? oneOp(row.id) : null;
+      if (row) finDb().prepare(`UPDATE fin_op SET status='Исполнено', fact=?, date=?, comment=?, updated_at=?, updated_by=? WHERE id=?`)
+        .run(amount, body.date, [row.comment, `выплачено ${body.date.slice(8, 10)}.${body.date.slice(5, 7)} (лист «Инвесторы»)`].filter(Boolean).join('; '), now(), who, row.id);
+      parts.push({ kind, amount, moveId: Number(ins.lastInsertRowid), opBefore });
+    }
     const c = dealsCalc().find(x => x.id === dealId)!;
-    if (kind === 'Возврат тела' && c.amount - c.returned <= 0.5) finDb().prepare(`UPDATE fin_deal SET status='Возвращён' WHERE id=?`).run(dealId);
+    if (c.returned >= c.amount - 0.5 && c.remInt <= 0.5) finDb().prepare(`UPDATE fin_deal SET status='Возвращён' WHERE id=?`).run(dealId);
     rebuildDealOps(dealId, who);
   });
-  log(who, 'deal.move', body);
+  log(who, 'deal.pay', { dealId, date: body.date, comment, parts, statusBefore: deal.status });
   return dealsCalc().find(x => x.id === dealId)!;
+}
+/** Старый вызов (агент, прежний экран): одно движение. «Вклад получен» — как раньше, без проверок остатка. */
+export function addMove(body: any, who: string): DealCalc {
+  const kind = body?.kind as MoveKind; if (!['Проценты', 'Возврат тела', 'Вклад получен'].includes(kind)) throw new Error('что это за движение?');
+  if (kind === 'Проценты') return payDeal({ ...body, interest: body.amount, body: 0 }, who);
+  if (kind === 'Возврат тела') return payDeal({ ...body, interest: 0, body: body.amount }, who);
+  const dealId = String(body?.dealId ?? ''); if (!finDb().prepare('SELECT 1 FROM fin_deal WHERE id = ?').get(dealId)) throw new Error('вклад не найден');
+  if (!isDate(body?.date)) throw new Error('укажите дату'); const amount = Number(body.amount); if (!(amount > 0)) throw new Error('сумма — больше нуля');
+  const ins = finDb().prepare('INSERT INTO fin_move (date, deal_id, kind, amount, comment, source) VALUES (?, ?, ?, ?, ?, ?)').run(body.date, dealId, kind, amount, String(body.comment ?? '').slice(0, 500), who);
+  log(who, 'deal.move', { ...body, moveId: Number(ins.lastInsertRowid) });
+  return dealsCalc().find(x => x.id === dealId)!;
+}
+
+// ─── история вклада и отмена действий (10.12, просьба владельца: «нажал не то — нужно откатить») ─────────────
+export type DealEvent = { id: number; ts: string; who: string; action: string; text: string; canUndo: boolean; undone: boolean; why?: string };
+const UNDOABLE = new Set(['deal.pay', 'deal.move', 'deal.edit', 'deal.prolong', 'op.edit']);
+const rr = (n: unknown) => `${Math.round(Number(n) || 0).toLocaleString('ru-RU')} ₽`;
+const dm = (d: unknown) => (typeof d === 'string' && d.length >= 10 ? `${d.slice(8, 10)}.${d.slice(5, 7)}.${d.slice(0, 4)}` : '');
+function dealLogRows(id: string): Array<{ id: number; ts: string; who: string; action: string; d: any }> {
+  return (finDb().prepare(`SELECT id, ts, who, action, detail FROM fin_log WHERE detail LIKE ? ORDER BY id DESC LIMIT 200`).all(`%"${id}%`) as any[])
+    .map(r => { let d: any = null; try { d = JSON.parse(r.detail); } catch { d = null; } return { id: r.id, ts: r.ts, who: r.who, action: r.action, d }; })
+    .filter(r => r.d && (r.action !== 'op.edit' || String(r.d.to?.key ?? r.d.from?.key ?? '').startsWith(id + '#')));
+}
+const undoneIds = (): Set<number> => new Set((finDb().prepare(`SELECT detail FROM fin_log WHERE action = 'undo'`).all() as any[]).map(r => { try { return Number(JSON.parse(r.detail).logId); } catch { return 0; } }));
+function eventText(id: string, r: { action: string; d: any }): string {
+  const d = r.d;
+  switch (r.action) {
+    case 'deal.add': return `Вклад записан: ${rr(d.to?.amount)}, ${d.to?.rate}% на ${d.to?.term} мес., с ${dm(d.to?.start)}`;
+    case 'deal.edit': {
+      const ch: string[] = []; const L: Record<string, string> = { amount: 'сумма', rate: 'ставка', term: 'срок', start: 'дата вклада', mode: 'проценты', name: 'название', person: 'инвестор', comment: 'комментарий', status: 'статус' };
+      for (const k of Object.keys(L)) if (d.from && d.to && String(d.from[k] ?? '') !== String(d.to[k] ?? '')) ch.push(`${L[k]}: ${d.from[k] || '—'} → ${d.to[k] || '—'}`);
+      return `Вклад изменён${ch.length ? ': ' + ch.join('; ') : ''}`;
+    }
+    case 'deal.pay': return `Выплата ${dm(d.date)}: ${(d.parts ?? []).map((p: any) => `${p.kind === 'Проценты' ? 'проценты' : 'тело'} ${rr(p.amount)}`).join(' + ')}`;
+    case 'deal.move': return `${d.kind === 'Проценты' ? 'Выплата процентов' : d.kind === 'Возврат тела' ? 'Возврат тела' : d.kind} ${dm(d.date)}: ${rr(d.amount)}`;
+    case 'deal.prolong': return d.from === id ? `Продлён — новый вклад ${d.to}` : `Создан продлением вклада ${d.from}`;
+    case 'deal.unprolong': return `Продление отменено (${d.deleted?.id ?? ''} удалён)`;
+    case 'op.edit': {
+      const f = d.from ?? {}, t = d.to ?? {}; const what = String(t.key ?? f.key ?? '').includes('#body') ? 'возврат тела' : 'проценты';
+      const ch: string[] = [];
+      if (f.status !== t.status) ch.push(`${f.status} → ${t.status}`);
+      if (f.date !== t.date) ch.push(`дата ${dm(f.date)} → ${dm(t.date)}`);
+      if (Number(f.plan) !== Number(t.plan)) ch.push(`сумма ${rr(f.plan)} → ${rr(t.plan)}`);
+      return `Календарь, ${what} ${dm(t.date ?? f.date)}: ${ch.join(', ') || 'правка'}`;
+    }
+    case 'op.delete': return `Календарь: строка удалена (${d.cat ?? ''} ${rr(d.plan)} на ${dm(d.date)})`;
+    case 'undo': return `Отменено: ${d.text ?? d.action}`;
+    default: return r.action;
+  }
+}
+export function dealHistory(id: string): DealEvent[] {
+  const undone = undoneIds();
+  return dealLogRows(id).map((r, i, all) => {
+    const ev: DealEvent = { id: r.id, ts: r.ts, who: r.who, action: r.action, text: eventText(id, r), canUndo: false, undone: undone.has(r.id) };
+    if (!UNDOABLE.has(r.action) || ev.undone) return ev;
+    if (r.action === 'deal.prolong' && r.d.from !== id && r.d.to !== id) return ev;
+    if (r.action === 'op.edit') {
+      const cur = finDb().prepare('SELECT * FROM fin_op WHERE id = ?').get(r.d.to?.id ?? r.d.from?.id);
+      if (!cur) { ev.why = 'строки уже нет'; return ev; }
+      if (cur.status !== r.d.to?.status || cur.date !== r.d.to?.date || Number(cur.plan) !== Number(r.d.to?.plan)) { ev.why = 'строку потом меняли ещё — сначала отмените более поздние правки'; return ev; }
+    }
+    if (r.action === 'deal.edit' && all.slice(0, i).some(x => x.action === 'deal.edit' && !undone.has(x.id))) { ev.why = 'есть более поздние правки вклада — сначала отмените их'; return ev; }
+    ev.canUndo = true; return ev;
+  });
+}
+/** Отменить действие из истории вклада. Каждая отмена тоже пишется в журнал (undo) и видна в истории. */
+export function undoAction(body: any, who: string): DealCalc | null {
+  const logId = Number(body?.logId); const dealId = String(body?.dealId ?? '');
+  const ev = dealHistory(dealId).find(e => e.id === logId); if (!ev) throw new Error('действие не найдено — обновите страницу');
+  if (ev.undone) throw new Error('это действие уже отменено');
+  if (!ev.canUndo) throw new Error(ev.why ?? 'это действие отменить нельзя');
+  const r = finDb().prepare('SELECT * FROM fin_log WHERE id = ?').get(logId) as any; const d = JSON.parse(r.detail);
+  let result: DealCalc | null = null;
+  const restoreOp = (o: FinOp | null) => { if (o && finDb().prepare('SELECT 1 FROM fin_op WHERE id = ?').get(o.id))
+    finDb().prepare('UPDATE fin_op SET date = ?, plan = ?, fact = ?, status = ?, comment = ?, descr = ?, account = ?, resp = ?, updated_at = ?, updated_by = ? WHERE id = ?')
+      .run(o.date, o.plan, o.fact, o.status, o.comment ?? '', o.descr ?? '', o.account ?? '', o.resp ?? '', now(), who, o.id); };
+  if (r.action === 'deal.prolong') {
+    result = unprolong({ id: d.to }, who);
+  } else tx(() => {
+    if (r.action === 'deal.pay' || r.action === 'deal.move') {
+      const parts = r.action === 'deal.pay' ? d.parts : [{ kind: d.kind, amount: Number(d.amount), moveId: d.moveId, opBefore: null }];
+      for (const p of parts) {
+        // старые записи журнала без номера движения — ищем такое же движение (последнее)
+        const mv = p.moveId ? finDb().prepare('SELECT id FROM fin_move WHERE id = ?').get(p.moveId)
+          : finDb().prepare('SELECT id FROM fin_move WHERE deal_id = ? AND kind = ? AND date = ? AND abs(amount - ?) < 0.01 ORDER BY id DESC LIMIT 1').get(d.dealId, p.kind, d.date, p.amount);
+        if (mv) finDb().prepare('DELETE FROM fin_move WHERE id = ?').run(mv.id);
+        restoreOp(p.opBefore);
+      }
+      const st = d.statusBefore ?? 'Действует';
+      finDb().prepare('UPDATE fin_deal SET status = ? WHERE id = ?').run(st === 'Возвращён' ? 'Действует' : st, d.dealId);
+      rebuildDealOps(d.dealId, who);
+    } else if (r.action === 'deal.edit') {
+      finDb().prepare(UPSERT_DEAL).run(dealParams(d.from));
+      rebuildDealOps(d.from.id, who);
+    } else if (r.action === 'op.edit') {
+      restoreOp(d.from);
+    }
+  });
+  log(who, 'undo', { logId, action: r.action, dealId, text: ev.text });
+  return result ?? dealsCalc().find(x => x.id === dealId) ?? null;
 }
 
 /**
@@ -856,6 +977,7 @@ export async function handleFinance(parts: string[], method: string, query: any,
         return { status: 200, json: { ok: true, view: monthView(m, allOps(), getSettings(), today) } };
       }
       if (a === 'summary') return { status: 200, json: { ok: true, summary: summary(allOps(), getSettings(), dealsCalc(), today, lastMonth()) } };
+      if (a === 'investors' && c === 'history') return { status: 200, json: { ok: true, events: dealHistory(String(query?.id ?? '')) } };
       if (a === 'investors') return { status: 200, json: { ok: true, deals: dealsCalc(), today } };
       if (a === 'loans') return { status: 200, json: { ok: true, loans: loansCalc(), today } };
       if (a === 'catalog') return { status: 200, json: { ok: true, ...(await catalog()) } };
@@ -894,6 +1016,8 @@ export async function handleFinance(parts: string[], method: string, query: any,
       if (a === 'balance' && c === 'refresh') return { status: 200, json: { ok: true, ...(await refreshBalance(who)) } };
       if (a === 'investors' && c === 'deal') return { status: 200, json: { ok: true, deal: saveDeal(b.deal ?? b, who) } };
       if (a === 'investors' && c === 'move') return { status: 200, json: { ok: true, deal: addMove(b.move ?? b, who) } };
+      if (a === 'investors' && c === 'pay') return { status: 200, json: { ok: true, deal: payDeal(b, who) } };
+      if (a === 'investors' && c === 'undo') return { status: 200, json: { ok: true, deal: undoAction(b, who) } };
       if (a === 'investors' && c === 'unprolong') return { status: 200, json: { ok: true, deal: unprolong(b, who) } };
       if (a === 'investors' && c === 'prolong-year') return { status: 200, json: { ok: true, deal: prolongYear(b, who) } };
       if (a === 'investors' && c === 'prolong') return { status: 200, json: { ok: true, deal: prolong(b, who) } };

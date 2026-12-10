@@ -73,7 +73,30 @@ process.env.CACHE_DIR = dir;
     check('пролонгация без прибавки процентов: старые строки сняты, исполненная осталась, невыплаченные 22 000 % — строкой к выплате', f.allOps().filter(o => o.key?.startsWith('INV-001#')).map(o => [o.status, o.key?.endsWith('%end') ? o.plan : null]), [['Исполнено', null], ['План', 22000]]);
     check('пролонгация: старый вклад закрыт', f.dealsCalc().find(x => x.id === 'INV-001')!.status, 'Пролонгирован');
     f.addMove({ dealId: 'INV-002', kind: 'Возврат тела', date: '2027-12-15', amount: 120000 }, 'проверка');
+    // 10.12: тело вернули, проценты ещё нет — вклад открыт, строка процентов осталась; выплатили и их — закрыт
+    check('тело вернули, проценты нет: вклад открыт, к выплате только проценты', [f.dealsCalc().find(x => x.id === 'INV-002')!.status, f.allOps().filter(o => o.key?.startsWith('INV-002#') && o.status !== 'Исполнено').map(o => o.key)], ['Действует', ['INV-002#%end']]);
+    let over = ''; try { f.payDeal({ dealId: 'INV-002', date: '2027-12-15', interest: 999999, body: 0 }, 'проверка'); } catch (e) { over = (e as Error).message; }
+    check('больше остатка процентов выплатить нельзя', over.startsWith('по процентам осталось'), true);
+    const rest = f.dealsCalc().find(x => x.id === 'INV-002')!.remInt;
+    f.payDeal({ dealId: 'INV-002', date: '2027-12-15', interest: rest, body: 0 }, 'проверка');
     check('полный возврат: вклад «Возвращён», будущих строк нет', [f.dealsCalc().find(x => x.id === 'INV-002')!.status, f.allOps().filter(o => o.key?.startsWith('INV-002#') && o.status !== 'Исполнено').length], ['Возвращён', 0]);
+    let twice = ''; try { f.payDeal({ dealId: 'INV-002', date: '2027-12-16', interest: 100, body: 0 }, 'проверка'); } catch (e) { twice = (e as Error).message; }
+    check('закрытый вклад второй раз не выплачивается', twice, 'вклад уже закрыт — тело и проценты выплачены');
+    // история и отмена: последнюю выплату отменили — вклад снова открыт, строка процентов снова «План»
+    const ev = f.dealHistory('INV-002');
+    const pay = ev.find(e => e.action === 'deal.pay' && e.text.includes('проценты'))!;
+    check('история: выплата видна и её можно отменить', [!!pay, pay?.canUndo], [true, true]);
+    f.undoAction({ dealId: 'INV-002', logId: pay.id }, 'проверка');
+    check('отмена выплаты: вклад открыт, строка процентов снова к выплате', [f.dealsCalc().find(x => x.id === 'INV-002')!.status, f.allOps().filter(o => o.key === 'INV-002#%end').map(o => o.status)], ['Действует', ['План']]);
+    check('отменённое отмечено в истории, второй раз не отменяется', [f.dealHistory('INV-002').find(e => e.id === pay.id)?.undone, f.dealHistory('INV-002').find(e => e.id === pay.id)?.canUndo], [true, false]);
+    // проценты и тело отметили «Исполнено» прямо в календаре — вклад закрыт, кнопка выплаты больше не задвоит
+    const d3 = f.saveDeal({ person: 'Тест3', start: '2026-09-01', amount: 100000, rate: 24, term: 3, mode: 'В конце срока' }, 'проверка');
+    for (const o of f.allOps().filter(o => o.key?.startsWith(d3.id + '#'))) f.saveOp({ ...o, status: 'Исполнено', fact: o.plan }, 'Владелец');
+    let dbl = ''; try { f.payDeal({ dealId: d3.id, date: '2026-12-10', interest: 6000, body: 0 }, 'проверка'); } catch (e) { dbl = (e as Error).message; }
+    check('всё отмечено «Исполнено» в календаре: вклад закрыт, повторная выплата не проходит', [f.dealsCalc().find(x => x.id === d3.id)!.status, dbl], ['Возвращён', 'вклад уже закрыт — тело и проценты выплачены']);
+    const mark = f.dealHistory(d3.id).find(e => e.action === 'op.edit' && e.text.includes('возврат тела'))!;
+    f.undoAction({ dealId: d3.id, logId: mark.id }, 'проверка');
+    check('отменили отметку возврата в календаре — вклад снова открыт', f.dealsCalc().find(x => x.id === d3.id)!.status, 'Действует');
     const l = f.saveLoan({ loan: { lender: 'Банк' }, schedule: { first: '2026-12-01', count: 3, payment: 500, every: 'week' } }, 'проверка');
     check('новый кредит: номер и график', [l.id, l.leftCount, l.leftSum], ['K-1', 3, 1500]);
     f.deleteOp(a.id, 'проверка');

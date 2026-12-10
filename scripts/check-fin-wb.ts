@@ -50,6 +50,18 @@ const WB = [
     check('новая 22.12 по заявке 30.11', [n22?.plan, n22?.status, n22?.account, n22?.source], [1234459, 'Подтверждено', 'Номинальный счёт (Альт1)', 'WB API']);
     const again = w.applyPayouts(reps, '2026-11-30', new Date('2026-11-30T09:06:30Z'));
     check('второй проход ничего не меняет', [again.added, again.updated], [0, 0]);
+
+    // 10.12: срок денег WB — по последним «Исполнено» (дата − заявка), не раньше 15 и не позже 30 дней
+    const paid = (key: string, date: string) => ({ ...base, id: 0, date, descr: '', plan: 1, fact: 1, status: 'Исполнено', key } as any);
+    const dec = [paid('WB#2026-12-01', '2026-12-04'), paid('WB#2026-12-08', '2026-12-09'), paid('WB#2026-12-15', '2026-12-07'), paid('WB#2026-12-22', '2026-12-10')];
+    check('ноябрь–декабрь (25, 23, 14, 10 дн.): по трём последним — 14, но не раньше 15', [f.wbPayLag(dec).seen, f.wbPayLag(dec).lag], [[23, 14, 10], 15]);
+    check('WB снова платит позже (25, 30, 25 дн.) — сдвигаем позже', f.wbPayLag([paid('WB#2026-12-01', '2026-12-04'), paid('WB#2026-12-08', '2026-12-16'), paid('WB#2026-12-15', '2026-12-18')]).lag, 25);
+    check('нет исполненных — неделя раньше старого правила', f.wbPayLag([]).lag, 15);
+    // строка агента после ускорения WB уезжает на заявку + 15, сдвинутая человеком — остаётся
+    for (const o of f.allOps().filter(o => o.key === 'WB#2026-12-08' || o.key === 'WB#2026-12-15')) f.saveOp({ ...o, status: 'Исполнено', fact: o.plan, date: o.key === 'WB#2026-12-08' ? '2026-12-01' : '2026-12-07' }, 'Владелец');
+    w.applyPayouts(reps, '2026-11-30', new Date('2026-11-30T12:06:30Z'));
+    check('после ускорения: 22.12 агента → 15.12 (заявка 30.11 + 15), сдвинутая человеком 01.12 → на месте',
+      [f.allOps().find(o => o.key === 'WB#2026-12-22')?.date, by(conf01.id).date], ['2026-12-15', '2026-12-02']);
   } finally { f.closeFinDb(); rmSync(dir, { recursive: true, force: true }); }
   if (fails) { console.error(`check-fin-wb: ошибок ${fails}`); process.exit(1); }
   console.log('check-fin-wb: всё верно');

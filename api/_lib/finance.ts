@@ -380,6 +380,25 @@ export function autoLoanSkip(): Set<string> {
   const r = finDb().prepare("SELECT v FROM fin_setting WHERE k = 'auto_loans_skip'").get() as { v: string } | undefined;
   try { return new Set(r ? JSON.parse(r.v) : ['K-5']); } catch (e) { console.warn('[finance] список исключённых кредитов не читается:', (e as Error).message); return new Set(['K-5']); }
 }
+/**
+ * Когда приходят деньги WB (10.12, решение владельца: «сдвинь прогноз WB на неделю раньше, при необходимости — двигай позже»).
+ * Ключ строки WB#<дата> остаётся по старому правилу (заявка-понедельник + 22 дня) — по нему строки узнаются и не дублируются.
+ * Дата строки = заявка + lag. lag = середина (медиана) по 3 последним выплатам WB, отмеченным «Исполнено»
+ * (дата строки − заявка), но не раньше 15 дней (на неделю раньше старого правила) и не позже 30.
+ * В ноябре–декабре 2026 деньги шли через 25, 23, 14, 10 дней после заявки.
+ */
+export const WB_KEY_LAG = 22, WB_LAG_MIN = 15, WB_LAG_MAX = 30;
+export function wbPayLag(ops: FinOp[] = allOps()): { lag: number; seen: number[] } {
+  const done = ops.filter(o => o.cat === 'Выплата Wildberries' && o.status === 'Исполнено' && /^WB#\d{4}-\d{2}-\d{2}$/.test(o.key ?? ''))
+    .map(o => ({ nominal: o.key!.slice(3), date: o.date })).sort((a, b) => a.nominal.localeCompare(b.nominal)).slice(-3);
+  const seen = done.map(x => dayNum(x.date) - (dayNum(x.nominal) - WB_KEY_LAG));
+  if (!seen.length) return { lag: WB_LAG_MIN, seen };
+  const s = [...seen].sort((a, b) => a - b);
+  const med = s.length % 2 ? s[(s.length - 1) / 2] : Math.round((s[s.length / 2 - 1] + s[s.length / 2]) / 2);
+  return { lag: Math.min(WB_LAG_MAX, Math.max(WB_LAG_MIN, med)), seen };
+}
+/** Строку календаря двигает только программа: её последним правил агент WB или прогноз (человек мог сдвинуть дату сам — тогда не трогаем). */
+export const autoOwned = (o: FinOp) => o.updatedBy === 'WB API' || o.updatedBy === 'Прогноз выплат';
 const PAYOUT_FC = [
   { cat: 'Выплата Ozon', pre: 'OZ#', wd: 3, descr: 'Ozon Avto Vibe · прогноз недельной выплаты', who: 'Прогноз выплат' },
   { cat: 'Выплата Wildberries', pre: 'WB#', wd: 2, descr: 'WB ИП Алешко · прогноз недельной выплаты', who: 'Прогноз выплат' },
@@ -400,15 +419,18 @@ export function ensurePayoutForecasts(who: string, today = mskToday()): number {
     const last8 = real.slice(-8).map(o => (o.status === 'Исполнено' && o.fact !== null ? o.fact : o.plan)).sort((x, y) => x - y);
     const med = Math.round(last8.length % 2 ? last8[(last8.length - 1) / 2] : (last8[last8.length / 2 - 1] + last8[last8.length / 2]) / 2);
     const acc = real[real.length - 1].account;
-    let d = dayNum(real[real.length - 1].date) + 7;
+    // 10.12: WB — недели считаем по ключу (расчётная дата), строку ставим на lag − 22 дня от неё (сейчас — на неделю раньше)
+    const shift = p.pre === 'WB#' ? wbPayLag(ops).lag - WB_KEY_LAG : 0;
+    const nominal = (o: FinOp) => (o.key?.startsWith(p.pre) && /^\d{4}-\d{2}-\d{2}$/.test(o.key.slice(p.pre.length)) ? o.key.slice(p.pre.length) : dayStr(dayNum(o.date) - shift));
+    let d = Math.max(...real.map(o => dayNum(nominal(o)))) + 7;
     while ((new Date(d * 86_400_000).getUTCDay()) !== p.wd) d++;
-    if (d < dayNum(today)) d += Math.ceil((dayNum(today) - d) / 7) * 7;
-    for (; dayStr(d) <= until; d += 7) {
-      const date = dayStr(d), key = p.pre + date;
-      const near = mine.find(o => o.key === key || Math.abs(dayNum(o.date) - d) <= 3);
+    if (d + shift < dayNum(today)) d += Math.ceil((dayNum(today) - d - shift) / 7) * 7;
+    for (; dayStr(d + shift) <= until; d += 7) {
+      const date = dayStr(d + shift), key = p.pre + dayStr(d);
+      const near = mine.find(o => o.key === key) ?? mine.find(o => Math.abs(dayNum(o.date) - (d + shift)) <= 3);
       if (near) {
-        if (near.key === key && near.status === 'Прогноз' && near.fact === null && near.updatedBy === p.who && Math.abs(near.plan - med) > 1)
-          { finDb().prepare('UPDATE fin_op SET plan = ?, updated_at = ? WHERE id = ?').run(med, now(), near.id); }
+        if (near.key === key && near.status === 'Прогноз' && near.fact === null && near.updatedBy === p.who && (Math.abs(near.plan - med) > 1 || near.date !== date))
+          { finDb().prepare('UPDATE fin_op SET plan = ?, date = ?, updated_at = ? WHERE id = ?').run(med, date, now(), near.id); }
         continue;
       }
       finDb().prepare(INS).run(params({ date, type: 'in', cat: p.cat, descr: p.descr, plan: med, fact: null, status: 'Прогноз', account: acc, source: p.who, resp: '',

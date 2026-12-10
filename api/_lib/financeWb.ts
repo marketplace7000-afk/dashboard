@@ -12,6 +12,8 @@
  *   • заявка на выплату — понедельник D = первый понедельник не раньше createDate отчёта + 14 дней;
  *     сумма заявки = сумма bankPaymentSum всех отчётов, попавших в эту заявку;
  *   • деньги приходят во вторник D + 22 дня (бывало 18–23; на праздники уезжает).
+ *   • 10.12.2026: с декабря WB платит раньше (14 и 10 дней после заявки) — строка ставится на заявка + lag (wbPayLag: медиана
+ *     3 последних «Исполнено», не раньше 15 и не позже 30 дней), ключ остаётся WB#<заявка + 22>.
  * Даты и статуса выплаты WB не отдаёт — «Исполнено» ставит человек.
  *
  * Строки календаря: cat «Выплата Wildberries», ключ WB#<дата поступления>. Прогноз/План с ключом или без в пределах ±6 дней
@@ -19,12 +21,12 @@
  * «Исполнено» и факт не трогаем. Сбой WB — календарь не трогаем, пишем в журнал и в fin_setting 'wb_payouts_state' (сторож).
  */
 import { dayNum, dayStr, mskToday, type FinOp } from '../../shared/finance';
-import { allOps, finDb, saveOp } from './finance';
+import { allOps, autoOwned, finDb, saveOp, wbPayLag } from './finance';
 import { fetchWithRetry } from './fetchRetry';
 
 const WHO = 'WB API';
 const CAT = 'Выплата Wildberries';
-const PAY_LAG = 22;   // заявка (пн) → поступление (вт)
+const PAY_LAG = 22;   // заявка (пн) → поступление (вт) по старому правилу: по нему считается ключ строки WB#дата
 
 export type WbReport = { id: number; type: number; from: string; to: string; created: string; pay: number };
 export type WbPayout = { request: string; date: string; from: string; to: string; amount: number; reports: number };
@@ -71,32 +73,42 @@ export function wbState(): WbState | null {
 export function applyPayouts(reports: WbReport[], today: string, now = new Date()): Omit<WbState, 'at' | 'ok'> {
   const res = { added: 0, updated: 0 };
   const pays = payoutsFrom(reports).filter(p => p.date >= dayStr(dayNum(today) - 7) && p.amount > 0);
-  const ops = allOps().filter(o => o.type === 'in' && o.cat === CAT);
+  const all = allOps(); const ops = all.filter(o => o.type === 'in' && o.cat === CAT);
+  const { lag, seen } = wbPayLag(all);
+  const prevLag = Number((finDb().prepare("SELECT v FROM fin_setting WHERE k = 'wb_pay_lag'").get() as { v: string } | undefined)?.v ?? 0);
+  if (prevLag !== lag) {
+    finDb().prepare("INSERT INTO fin_setting (k, v) VALUES ('wb_pay_lag', ?) ON CONFLICT(k) DO UPDATE SET v = excluded.v").run(String(lag));
+    console.warn(`[finance-wb] деньги WB ждём через ${lag} дн. после заявки (было ${prevLag || 22}; последние выплаты: ${seen.join(', ') || '—'} дн.)`);
+  }
   const used = new Set<number>();
   const stamp = `${ddmm(today)} ${String(new Date(now.getTime() + 3 * 3_600_000).getUTCHours()).padStart(2, '0')}:${String(now.getUTCMinutes()).padStart(2, '0')}`;
   for (const p of pays) {
     const key = `WB#${p.date}`;
+    const due = dayStr(dayNum(p.request) + lag);   // когда ждём деньги
     let row: FinOp | undefined = ops.find(o => o.key === key && !used.has(o.id));
     if (!row) row = ops.filter(o => !used.has(o.id) && o.status !== 'Исполнено' && o.status !== 'Отменено' && o.fact === null
       && (!o.key || (o.key.startsWith('WB#') && !pays.some(q => `WB#${q.date}` === o.key)))
-      && Math.abs(dayNum(o.date) - dayNum(p.date)) <= 6)
-      .sort((a, b) => Math.abs(dayNum(a.date) - dayNum(p.date)) - Math.abs(dayNum(b.date) - dayNum(p.date)))[0];
+      && Math.abs(dayNum(o.date) - dayNum(due)) <= 6)
+      .sort((a, b) => Math.abs(dayNum(a.date) - dayNum(due)) - Math.abs(dayNum(b.date) - dayNum(due)))[0];
     const descr = `WB ИП Алешко · заявка на выплату от ${ddmm(p.request)} (продажи ${ddmm(p.from)}–${ddmm(p.to)})`;
-    const base = `сумма из WB API («Итого к оплате» еженедельных отчётов, ${p.reports} шт.), сверено ${stamp}; дата — заявка + ${PAY_LAG} дня, WB её не сообщает`;
+    const base = `сумма из WB API («Итого к оплате» еженедельных отчётов, ${p.reports} шт.), сверено ${stamp}; дата — заявка + ${lag} дн. (по последним выплатам WB), WB её не сообщает`;
     if (!row) {
       const acc = ops.filter(o => o.account).sort((a, b) => b.date.localeCompare(a.date))[0]?.account ?? '';
-      saveOp({ date: p.date, type: 'in', cat: CAT, descr, plan: Math.round(p.amount), fact: null, status: 'Подтверждено', account: acc, source: WHO, resp: '', comment: base, key }, WHO);
+      saveOp({ date: due, type: 'in', cat: CAT, descr, plan: Math.round(p.amount), fact: null, status: 'Подтверждено', account: acc, source: WHO, resp: '', comment: base, key }, WHO);
       res.added++; continue;
     }
     used.add(row.id);
     if (row.status === 'Исполнено' || row.fact !== null) continue;
     const plan = Math.round(p.amount);
-    const keepDate = row.status === 'Подтверждено' && row.key === key;   // подтверждённую строку человек мог сдвинуть на другой день — дату не трогаем
-    const date = keepDate ? row.date : p.date;
+    // подтверждённую строку человек мог сдвинуть на другой день — тогда дату не трогаем; свою (агента или прогноза) двигаем за сроком WB
+    const keepDate = row.status === 'Подтверждено' && row.key === key && !autoOwned(row);
+    const date = keepDate ? row.date : due;
     if (row.plan === plan && row.date === date && row.descr === descr && row.key === key) continue;
     const prev = row.plan !== plan ? ` (было ${rub(row.plan)})` : '';
     saveOp({ ...row, date, plan, descr, comment: base + prev, status: row.status === 'Прогноз' || row.status === 'План' ? 'Подтверждено' : row.status }, WHO);
     if (row.key !== key) finDb().prepare('UPDATE fin_op SET key = ? WHERE id = ?').run(key, row.id);
+    // дату этой строки ставил человек — правка суммы агентом не делает строку «своей», иначе следующий проход сдвинул бы дату
+    if (keepDate) finDb().prepare('UPDATE fin_op SET updated_by = ? WHERE id = ?').run(row.updatedBy ?? '', row.id);
     res.updated++;
   }
   return res;

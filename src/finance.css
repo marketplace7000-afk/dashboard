@@ -586,3 +586,32 @@
 @media (max-width: 900px) {
   .main:has(.sa.fin), .content:has(.sa.fin) { overflow-x: clip; overflow-y: visible; }
 }
+
+/* 10.12: суммы строго друг под другом — у столбца кнопок постоянная ширина, кнопки прижаты вправо */
+@media (min-width: 901px) {
+  .fin-op { grid-template-columns: 76px minmax(0, 1fr) 170px 172px 200px; }
+  .fin-tools { justify-content: flex-end; }
+}
+/* 10.12: день сворачивается нажатием на строку с датой */
+.fin-fold-h { cursor: pointer; user-select: none; }
+.sa.fin .fin-day > header .fin-fold { display: inline-flex; align-items: center; justify-content: center; width: 30px; height: 30px; padding: 0; border: 0; background: transparent; color: var(--muted); border-radius: 8px; cursor: pointer; flex: 0 0 auto; align-self: center; }
+.sa.fin .fin-day > header .fin-fold:hover { background: rgba(0, 0, 0, .06); color: var(--text, #121820); }
+.fin-date .fin-fold-n { font-size: var(--sa-small); color: var(--muted); white-space: nowrap; margin-left: 4px; }
+.fin-date .fin-fold-n.done { color: var(--good); }
+.fin-day.folded { opacity: .9; }
+.fin-day.drop-in { outline: 3px dashed var(--accent); outline-offset: -3px; }
+/* 10.12: общая строка процентов инвестора и её вклады по отдельности */
+.fin-op.fin-grp .fin-what { cursor: pointer; }
+.fin-op.fin-sub { background: #f5f8fc; }
+.fin-op.fin-sub .fin-what { padding-left: 28px; }
+.fin-op.fin-sub .fin-what b { font-weight: 500; }
+@media (max-width: 640px) { .fin-op.fin-sub .fin-what { padding-left: 14px; } }
+/* поле справа было под плавающую кнопку ИИ — кнопка переехала в меню, «+» дня встаёт над кнопками строк */
+@media (min-width: 901px) { .fin-day > header { padding-right: 16px; } }
+/* 10.12 телефон: сумма — справа в первой строке (не залезает под кнопки), ниже статус слева и кнопки справа */
+@media (max-width: 640px) {
+  .fin-op { grid-template-columns: 26px minmax(0, 1fr) auto; grid-template-areas: "m w sum" ". st tools"; }
+  .fin-sum { align-self: start; padding-top: 1px; }
+  .fin-st { justify-self: start; }
+  .fin-tools { justify-content: flex-end; }
+}

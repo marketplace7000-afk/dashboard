@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import {
   SparkleIcon, PaperPlaneRightIcon, XIcon, TrashIcon, SpinnerIcon, ChatCircleDotsIcon,
 } from '@phosphor-icons/react';
@@ -7,6 +8,8 @@ import { ChatMessage, loadHistory, saveHistory, clearHistory, newMessage, sendCh
 type Props = {
   /** Имя текущей страницы (Дашборд, Цены и т.д.) — попадёт в контекст Claude. */
   currentPage?: string;
+  /** 10.12: кнопка «Ассистент» внизу левого меню вместо плавающей справа (она закрывала кнопки календаря); окно открывается слева внизу. */
+  docked?: boolean;
 };
 
 // Лёгкий безопасный рендер markdown из ответа Claude: **жирный** и `код` → React-узлы
@@ -35,8 +38,9 @@ const SUGGESTIONS = [
   'Сравни мои продажи WB и Ozon',
 ];
 
-export function AiChatBubble({ currentPage }: Props) {
+export function AiChatBubble({ currentPage, docked }: Props) {
   const [open, setOpen] = useState(false);
+  const [dockLeft, setDockLeft] = useState(24); // окно справа от меню, чтобы не закрывать кнопку
   const [history, setHistory] = useState<ChatMessage[]>(() => loadHistory());
   const [draft, setDraft] = useState('');
   const [sending, setSending] = useState(false);
@@ -98,11 +102,19 @@ export function AiChatBubble({ currentPage }: Props) {
     setError(null);
   };
 
+  const dockBtn = docked ? (
+    <button onClick={e => { const r = e.currentTarget.getBoundingClientRect(); setDockLeft(Math.max(12, Math.min(r.right + 12, window.innerWidth - Math.min(440, window.innerWidth - 24) - 12))); setOpen(o => !o); }} title="Ассистент — отвечает по продажам, отзывам, рекламе и финансам" className={`ai-dock ${open ? 'on' : ''}`} aria-expanded={open}>
+      <SparkleIcon size={20} weight="fill" />
+      <span className="nav-label">Ассистент</span>
+      {history.length > 0 && <span className="ai-dock-n nav-label">{Math.min(history.length, 99)}</span>}
+    </button>
+  ) : null;
+  if (!open && docked) return dockBtn;
   if (!open) {
     return (
       <button
         onClick={() => setOpen(true)}
-        title="AI-копилот"
+        title="Ассистент"
         className="ai-fab"
         style={{
           position: 'fixed', right: 24, bottom: 24,
@@ -127,9 +139,9 @@ export function AiChatBubble({ currentPage }: Props) {
     );
   }
 
-  return (
+  const panel = (
     <div style={{
-      position: 'fixed', right: 24, bottom: 24,
+      position: 'fixed', ...(docked ? { left: dockLeft } : { right: 24 }), bottom: 24,
       width: 'min(440px, calc(100vw - 48px))',
       height: 'min(640px, calc(100vh - 48px))',
       display: 'flex', flexDirection: 'column',
@@ -148,7 +160,7 @@ export function AiChatBubble({ currentPage }: Props) {
         <div className="row gap-8">
           <SparkleIcon size={18} weight="fill" />
           <div>
-            <div style={{ fontWeight: 600, fontSize: 17 }}>AI-копилот</div>
+            <div style={{ fontWeight: 600, fontSize: 17 }}>Ассистент</div>
             <div style={{ fontSize: 15, opacity: 0.85 }}>Claude знает твои продажи, отзывы и рекламу</div>
           </div>
         </div>
@@ -275,4 +287,7 @@ export function AiChatBubble({ currentPage }: Props) {
       </div>
     </div>
   );
+  if (!docked) return panel;
+  // окно — поверх всей страницы (портал в body), кнопка остаётся в меню
+  return <>{dockBtn}{createPortal(panel, document.body)}</>;
 }

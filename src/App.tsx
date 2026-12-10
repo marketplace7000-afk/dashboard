@@ -208,22 +208,8 @@ export function App() {
         {NAV_CONFIG.some(n => allowed(n.key)) && <div className="nav-section">Конфигурация</div>}
         {NAV_CONFIG.filter(n => allowed(n.key)).map(renderNavItem)}
 
-        <div className="sidebar-footer">
-          <div className="seller">ИП Алешко</div>
-          <div style={{ display: 'flex', gap: 6, marginTop: 6, flexWrap: 'wrap' }}>
-            <span className="chip" style={{ padding: '2px 8px' }}>
-              <span className="mp-tab-dot" style={{ background: '#cb11ab', width: 7, height: 7 }} />
-              WB
-            </span>
-            <span className="chip" style={{ padding: '2px 8px' }}>
-              <span className="mp-tab-dot" style={{ background: '#005bff', width: 7, height: 7 }} />
-              Ozon
-            </span>
-          </div>
-          <div style={{ marginTop: 8 }}>
-            <span className="chip good"><span className="dot" /> MVP demo</span>
-          </div>
-        </div>
+        {/* 10.12: внизу меню — кнопка «Ассистент» (была плавающей справа внизу и закрывала кнопки календаря); надписи «ИП Алешко · WB · Ozon · MVP demo» убраны */}
+        {!restricted && <div className="sidebar-ai"><AiChatBubble docked currentPage={view ? TITLES[view] : ''} /></div>}
       </aside>
 
       <main className="main">
@@ -278,8 +264,6 @@ export function App() {
         </div>
       </main>
 
-      {/* AI-копилот: плавающая кнопка в правом нижнем углу, видна на всех страницах после логина. */}
-      {!restricted && <AiChatBubble currentPage={view ? TITLES[view] : ''} />}
     </div>
   );
 }

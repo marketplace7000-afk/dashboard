@@ -101,6 +101,76 @@ function useRowDrag(onReorder: (group: string, ids: number[]) => void) {
   return { grip, row, cls };
 }
 
+/**
+ * Перетаскивание в календаре (10.12): строку (или общую строку процентов инвестора — несколько id) можно бросить
+ * в любое место любого дня месяца, в том числе на строку с датой (встанет последней). Из другого дня строка переезжает
+ * на новую дату — статус и ключ не меняются.
+ */
+function useCalDrag(onDrop: (date: string, ids: number[], moving: number[]) => void) {
+  const [drag, setDrag] = useState<{ ids: number[]; date: string } | null>(null);
+  const [over, setOver] = useState<{ key: string; after: boolean } | null>(null);
+  const isAfter = (e: DragEvent<HTMLElement>) => { const r = e.currentTarget.getBoundingClientRect(); return e.clientY > r.top + r.height / 2; };
+  const grip = (ids: number[], date: string) => ({
+    draggable: true,
+    onDragStart: (e: DragEvent<HTMLElement>) => {
+      setDrag({ ids, date }); e.dataTransfer.effectAllowed = 'move'; e.dataTransfer.setData('text/plain', ids.join(','));
+      const row = e.currentTarget.closest('.fin-op'); if (row) e.dataTransfer.setDragImage(row, 24, 20);
+    },
+    onDragEnd: () => { setDrag(null); setOver(null); },
+  });
+  const finish = (date: string, list: number[], at: number[] | null, after: boolean) => {
+    if (!drag) return;
+    const moving = drag.ids, from = drag.date; setDrag(null); setOver(null);
+    if (at && at.some(id => moving.includes(id))) return;
+    const rest = list.filter(x => !moving.includes(x));
+    let i = rest.length;
+    if (at) { const k = rest.indexOf(after ? at[at.length - 1] : at[0]); if (k >= 0) i = after ? k + 1 : k; }
+    rest.splice(i, 0, ...moving);
+    if (from !== date || rest.join() !== list.join()) onDrop(date, rest, moving);
+  };
+  const row = (key: string, date: string, ids: number[], list: number[]) => ({
+    onDragOver: (e: DragEvent<HTMLElement>) => {
+      if (!drag) return;
+      e.preventDefault(); e.stopPropagation(); e.dataTransfer.dropEffect = 'move';
+      const after = isAfter(e); if (!over || over.key !== key || over.after !== after) setOver({ key, after });
+    },
+    onDrop: (e: DragEvent<HTMLElement>) => { if (!drag) return; e.preventDefault(); e.stopPropagation(); finish(date, list, ids, isAfter(e)); },
+  });
+  // строка с датой (и свёрнутый день): бросить в конец дня
+  const day = (date: string, list: number[]) => ({
+    onDragOver: (e: DragEvent<HTMLElement>) => {
+      if (!drag) return;
+      e.preventDefault(); e.dataTransfer.dropEffect = 'move';
+      if (!over || over.key !== 'day:' + date) setOver({ key: 'day:' + date, after: true });
+    },
+    onDrop: (e: DragEvent<HTMLElement>) => { if (!drag) return; e.preventDefault(); finish(date, list, null, true); },
+  });
+  const cls = (key: string, ids: number[]) => (drag && ids.every(id => drag.ids.includes(id)) ? 'dragging' : over && drag && over.key === key ? (over.after ? 'drop-after' : 'drop-before') : '');
+  const dayCls = (date: string) => (drag && over?.key === 'day:' + date ? 'drop-in' : '');
+  return { grip, row, day, cls, dayCls };
+}
+
+/** 10.12: проценты одного инвестора в один день по разным вкладам — одной строкой (общая сумма и расшифровка по вкладам). */
+type CalRow = { key: string; ops: FinOp[]; who?: string };
+const invWho = (o: FinOp) => (o.cat === 'Инвестор — проценты' && /^INV-/.test(o.key ?? '') ? (o.descr.split(' · ')[0] || '').trim() : '');
+function calRows(ops: FinOp[]): CalRow[] {
+  const out: CalRow[] = []; const at = new Map<string, CalRow>();
+  for (const o of ops) {
+    const who = invWho(o);
+    if (!who) { out.push({ key: `op:${o.id}`, ops: [o] }); continue; }
+    const r = at.get(who);
+    if (r) { r.ops.push(o); continue; }
+    const n: CalRow = { key: `op:${o.id}`, ops: [o], who }; at.set(who, n); out.push(n);
+  }
+  return out;
+}
+const opShown = (o: FinOp) => (o.status === 'Исполнено' && o.fact !== null ? o.fact : o.plan);
+const dealOf = (o: FinOp) => (o.key ?? '').split('#')[0];
+// свёрнутые дни календаря — в браузере; день остаётся свёрнутым, пока владелец сам его не развернёт
+const COLLAPSE_KEY = 'fin.collapsedDays';
+const readCollapsed = (): Set<string> => { try { return new Set(JSON.parse(localStorage.getItem(COLLAPSE_KEY) || '[]') as string[]); } catch (e) { console.warn('[finance] свёрнутые дни не прочитались:', e); return new Set(); } };
+const saveCollapsed = (s: Set<string>) => { try { localStorage.setItem(COLLAPSE_KEY, JSON.stringify([...s].sort().slice(-1500))); } catch (e) { console.warn('[finance] свёрнутые дни не запомнились:', e); } };
+
 export function Finance() {
   const [tab, setTab] = useState<Tab>(() => { try { return (localStorage.getItem('fin.tab') as Tab) || 'calendar'; } catch { return 'calendar'; } });
   const [month, setMonth] = useState<string>(() => new Date(Date.now() + 3 * 3_600_000).toISOString().slice(0, 7));
@@ -253,10 +323,25 @@ function SettingsForm({ meta, onClose, onSaved }: { meta: Meta; onClose: () => v
 type Filter = 'all' | 'in' | 'out' | 'open';
 function CalendarTab({ month, setMonth, meta, linkForm, onLinkFormUsed, onMetaChange }: { month: string; setMonth: (m: string) => void; meta: Meta; linkForm?: Partial<FinOp> | null; onLinkFormUsed?: () => void; onMetaChange?: () => void }) {
   const { data, err, busy, reload, setData } = useLoad<{ view: MonthView }>(`/api/finance/month?m=${month}`);
-  // 30.11: порядок строк внутри дня — перетащить мышкой за «⠿»
-  const dnd = useRowDrag((date, ids) => {
-    setData(cur => cur && { ...cur, view: { ...cur.view, days: cur.view.days.map(d => d.date !== date ? d : { ...d, ops: ids.map(id => d.ops.find(o => o.id === id)!).filter(Boolean) }) } });
-    apiPost('/api/finance/op/order', { date, ids }).then(() => void reload()).catch(e => { setToast('Порядок не сохранился: ' + errText(e)); void reload(); });
+  // 10.12: дни сворачиваются нажатием на строку с датой; запоминается в браузере
+  const [collapsed, setCollapsed] = useState<Set<string>>(readCollapsed);
+  const setDays = (dates: string[], fold: boolean) => setCollapsed(s => { const n = new Set(s); for (const d of dates) { if (fold) n.add(d); else n.delete(d); } saveCollapsed(n); return n; });
+  const toggleDay = (date: string) => setDays([date], !collapsed.has(date));
+  const [openGroups, setOpenGroups] = useState<Set<string>>(new Set());
+  const toggleGroup = (k: string) => setOpenGroups(s => { const n = new Set(s); if (n.has(k)) n.delete(k); else n.add(k); return n; });
+  // 30.11: порядок строк внутри дня — перетащить мышкой за «⠿»; 10.12 — и в любой другой день месяца
+  const dnd = useCalDrag((date, ids, moving) => {
+    setData(cur => {
+      if (!cur) return cur;
+      const all = new Map(cur.view.days.flatMap(d => d.ops).map(o => [o.id, o] as const));
+      return { ...cur, view: { ...cur.view, days: cur.view.days.map(d => d.date === date
+        ? { ...d, ops: ids.map(id => all.get(id)).filter((o): o is FinOp => !!o).map(o => ({ ...o, date })) }
+        : { ...d, ops: d.ops.filter(o => !moving.includes(o.id)) }) } };
+    });
+    setDays([date], false);
+    apiPost('/api/finance/op/order', { date, ids })
+      .then(() => { setToast(`Перенесено на ${ddmm(date)}`); void reload(); })
+      .catch(e => { setToast('Не перенеслось: ' + errText(e)); void reload(); });
   });
   const [toTpl, setToTpl] = useState(false);
   // 30.11: «Выплаты и кредиты» — сразу забрать выплаты Ozon/WB из кабинетов и поставить недостающие платежи по кредитам и вкладам
@@ -278,6 +363,8 @@ function CalendarTab({ month, setMonth, meta, linkForm, onLinkFormUsed, onMetaCh
   const [copyBusy, setCopyBusy] = useState(false);
   const [jumpTo, setJumpTo] = useState<string | null>(null);
   useEffect(() => { if (!jumpTo) setSel(new Set()); }, [month]);
+  // 10.12: дата «куда копировать» не запоминается — после каждого копирования и снятия выбора поле снова пустое
+  useEffect(() => { if (!sel.size) setToDate(''); }, [sel.size]);
   const toggle = (ids: number[], on: boolean) => setSel(s => { const n = new Set(s); for (const id of ids) { if (on) n.add(id); else n.delete(id); } return n; });
   useEffect(() => { // после копирования — открыть тот день
     if (!jumpTo || !data?.view || data.view.month !== jumpTo.slice(0, 7)) return;
@@ -306,7 +393,7 @@ function CalendarTab({ month, setMonth, meta, linkForm, onLinkFormUsed, onMetaCh
       const r = await apiPost<{ dates: string[] }>('/api/finance/op/copy', { ids: [...sel], mode, ...target });
       const dates = r.data.dates; const first = dates[0];
       setToast(`${mode === 'copy' ? 'Скопировано' : 'Перенесено'}: ${sel.size} — ${dates.map(ddmm).join(', ')}${mode === 'copy' ? '. Поправьте суммы в копиях' : ''}`);
-      setSel(new Set());
+      setSel(new Set()); setToDate(''); setDays(dates, false);
       if (first) { setJumpTo(first); if (first.slice(0, 7) !== month) setMonth(first.slice(0, 7)); else void reload(); } else void reload();
     } catch (e) { setToast('Не получилось: ' + errText(e)); } finally { setCopyBusy(false); }
   };
@@ -353,6 +440,19 @@ function CalendarTab({ month, setMonth, meta, linkForm, onLinkFormUsed, onMetaCh
     try { await apiPost('/api/finance/op', { op: { ...o, status, fact } }); setToast(`${o.cat || o.descr}: ${status.toLowerCase()}`); void reload(); }
     catch (e) { setToast('Не сохранилось: ' + errText(e)); }
   };
+  // 10.12: общая строка процентов инвестора — статус и удаление сразу для всех её вкладов
+  const setStatusMany = async (list: FinOp[], status: OpStatus) => {
+    setMenu(null);
+    try {
+      for (const o of list) await apiPost('/api/finance/op', { op: { ...o, status, fact: status === 'Исполнено' && o.fact === null ? o.plan : o.fact } });
+      setToast(`${invWho(list[0])}: проценты по ${list.length} вкладам — ${status.toLowerCase()}`);
+    } catch (e) { setToast('Не всё сохранилось: ' + errText(e)); }
+    void reload();
+  };
+  const removeMany = async (list: FinOp[]) => {
+    if (!window.confirm(`Удалить проценты ${invWho(list[0])} по ${list.length} вкладам на ${rub(list.reduce((s, o) => s + o.plan, 0))}?`)) return;
+    try { await apiPost('/api/finance/op/delete', { ids: list.map(o => o.id) }); setToast('Строки удалены'); void reload(); } catch (e) { setToast('Не удалилось: ' + errText(e)); }
+  };
   // 04.12 / 07.12: строка возврата вклада → «Продлить»: окно с выбором срока (по умолчанию 12 мес.) и «прибавить проценты»
   const [dealDlg, setDealDlg] = useState<DealDialog | null>(null);
   const prolongYear = async (o: FinOp) => {
@@ -368,6 +468,86 @@ function CalendarTab({ month, setMonth, meta, linkForm, onLinkFormUsed, onMetaCh
     try { await apiPost('/api/finance/op/delete', { id: o.id }); setToast('Строка удалена'); void reload(); } catch (e) { setToast('Не удалилась: ' + errText(e)); }
   };
   useEffect(() => { if (!toast) return; const t = setTimeout(() => setToast(''), 3500); return () => clearTimeout(t); }, [toast]);
+
+  // ── строка операции. 10.12: сумма, статус и кнопки — в столбцах постоянной ширины, поэтому суммы всех строк стоят ровно друг под другом
+  const opRow = (o: FinOp, date: string, list: number[], sub = false) => {
+    const key = `op:${o.id}`;
+    const rest = [o.cat ? o.descr : '', o.account, o.items?.length ? '📦 ' + itemsLabel(o.items) : '', o.comment].filter(Boolean);
+    const a = opShown(o);
+    return (
+      <div key={o.id} className={`fin-op ${o.type} st-${STATUS_CLASS[o.status]} ${sel.has(o.id) ? 'sel' : ''} ${sub ? 'fin-sub' : ''} ${dnd.cls(key, [o.id])}`} {...dnd.row(key, date, [o.id], list)}>
+        <span className="fin-mark">
+          <span className="fin-grip" title="Потяните мышкой: вверх-вниз — порядок в дне, на другой день — перенос на ту дату" {...dnd.grip([o.id], date)}><DotsSixVerticalIcon /></span>
+          <input type="checkbox" checked={sel.has(o.id)} onChange={e => toggle([o.id], e.target.checked)} aria-label={`Выбрать «${o.cat || o.descr}»`} />
+          <span className={`fin-dot ${o.type}`} aria-hidden />
+        </span>
+        {/* 21.11: всё в одну строку — операция жирным, дальше описание · счёт · товары · комментарий; целиком — в подсказке и в окне */}
+        <div className="fin-what" onClick={() => setForm(o)} role="button" tabIndex={0} onKeyDown={e => { if (e.key === 'Enter') setForm(o); }}
+          title={[o.cat || o.descr, ...rest].join('\n')}>
+          <b>{o.cat || o.descr}</b>{rest.length ? <span className="fin-rest"> · {rest.join(' · ')}</span> : null}
+        </div>
+        <div className={`fin-sum ${o.type}`}>
+          {`${a ? (o.type === 'in' ? '+' : '−') : ''}${rub(a)}`}
+          {o.status === 'Исполнено' && o.fact !== null && o.fact !== o.plan && <span className="muted">план {rub(o.plan)}</span>}
+        </div>
+        <div className="fin-st">
+          <button className={`fin-pill ${STATUS_CLASS[o.status]}`} onClick={e => openMenu(o.id, e.currentTarget)}>{o.status} <CaretDownIcon size={14} /></button>
+          {menu === o.id && menuAt && createPortal(<>
+            <div className="fin-menu-back" onClick={() => setMenu(null)} />
+            <div className="fin-menu fin-menu-float" style={menuAt} role="menu">
+              {OP_STATUSES.map(s => <button key={s} className={s === o.status ? 'on' : ''} onClick={() => void setStatus(o, s)}>{s}</button>)}
+            </div>
+          </>, document.body)}
+        </div>
+        <div className="fin-tools">
+          {o.key && /^INV-[^#]+#(body|%end)$/.test(o.key) && o.status !== 'Исполнено' && o.status !== 'Отменено' &&
+            <button className="btn btn-sm fin-prolong" title="Не возвращаем в этом месяце — продлить вклад: срок, ставка, проценты каждый месяц или в конце" onClick={() => void prolongYear(o)}>Продлить</button>}
+          <button className="btn btn-sm" aria-label="Изменить" onClick={() => setForm(o)}><PencilSimpleIcon /></button>
+          <button className="btn btn-sm" aria-label="Удалить" onClick={() => void remove(o)}><TrashIcon /></button>
+        </div>
+      </div>
+    );
+  };
+  // ── 10.12: проценты одного инвестора в этот день по нескольким вкладам — одной строкой; стрелка показывает вклады по отдельности
+  const groupRow = (r: CalRow, date: string, list: number[]) => {
+    const gk = `${date}|${r.who}`; const open = openGroups.has(gk); const ids = r.ops.map(o => o.id);
+    const total = r.ops.reduce((s, o) => s + opShown(o), 0);
+    const st = r.ops.every(o => o.status === r.ops[0].status) ? r.ops[0].status : null;
+    const mid = -r.ops[0].id;
+    const parts = r.ops.map(o => `${rub(opShown(o))} (${dealOf(o)})`).join(' + ');
+    return (
+      <Fragment key={gk}>
+        <div className={`fin-op out fin-grp st-${st ? STATUS_CLASS[st] : 'plan'} ${ids.every(id => sel.has(id)) ? 'sel' : ''} ${dnd.cls(gk, ids)}`} {...dnd.row(gk, date, ids, list)}>
+          <span className="fin-mark">
+            <span className="fin-grip" title="Потяните мышкой: вверх-вниз — порядок в дне, на другой день — перенос на ту дату" {...dnd.grip(ids, date)}><DotsSixVerticalIcon /></span>
+            <input type="checkbox" checked={ids.every(id => sel.has(id))} onChange={e => toggle(ids, e.target.checked)} aria-label={`Выбрать проценты ${r.who}`} />
+            <span className="fin-dot out" aria-hidden />
+          </span>
+          <div className="fin-what" onClick={() => toggleGroup(gk)} role="button" tabIndex={0} onKeyDown={e => { if (e.key === 'Enter') toggleGroup(gk); }}
+            title={`Проценты ${r.who} по ${r.ops.length} вкладам одним переводом:\n${r.ops.map(o => `${dealOf(o)} — ${rub(opShown(o))}`).join('\n')}`}>
+            <b>Проценты · {r.who}</b><span className="fin-rest"> · {r.ops.length} вклада одним переводом: {parts}</span>
+          </div>
+          <div className="fin-sum out">−{rub(total)}</div>
+          <div className="fin-st">
+            <button className={`fin-pill ${st ? STATUS_CLASS[st] : 'plan'}`} onClick={e => openMenu(mid, e.currentTarget)}>{st ?? 'Разные'} <CaretDownIcon size={14} /></button>
+            {menu === mid && menuAt && createPortal(<>
+              <div className="fin-menu-back" onClick={() => setMenu(null)} />
+              <div className="fin-menu fin-menu-float" style={menuAt} role="menu">
+                {OP_STATUSES.map(s => <button key={s} className={s === st ? 'on' : ''} onClick={() => void setStatusMany(r.ops, s)}>{s}</button>)}
+              </div>
+            </>, document.body)}
+          </div>
+          <div className="fin-tools">
+            <button className="btn btn-sm" aria-expanded={open} aria-label={open ? 'Скрыть вклады' : 'Показать вклады по отдельности'} title={open ? 'Скрыть вклады' : 'Показать вклады по отдельности'} onClick={() => toggleGroup(gk)}>
+              {open ? <CaretUpIcon /> : <CaretDownIcon />}</button>
+            <button className="btn btn-sm" aria-label="Удалить" onClick={() => void removeMany(r.ops)}><TrashIcon /></button>
+          </div>
+        </div>
+        {open && r.ops.map(o => opRow(o, date, list, true))}
+      </Fragment>
+    );
+  };
+
 
   return (
     <div className="fin-col">
@@ -408,6 +588,16 @@ function CalendarTab({ month, setMonth, meta, linkForm, onLinkFormUsed, onMetaCh
         <input className="input fin-search" placeholder="Поиск: статья, контрагент, комментарий" value={q} onChange={e => setQ(e.target.value)} />
         <label className="fin-check"><input type="checkbox" checked={showEmpty} onChange={e => setShowEmpty(e.target.checked)} /> Пустые дни</label>
         {v && (() => {
+          // 10.12: свернуть / развернуть все дни месяца; «Свернуть исполненные» — дни, где всё уже исполнено
+          const dates = v.days.filter(d => d.ops.some(match)).map(d => d.date);
+          const anyOpen = dates.some(x => !collapsed.has(x));
+          const doneDates = v.days.filter(d => { const o = d.ops.filter(match); return o.length > 0 && o.every(x => x.status === 'Исполнено' || x.status === 'Отменено' || x.status === 'Перенесено'); }).map(d => d.date);
+          return dates.length > 0 && <>
+            {doneDates.some(x => !collapsed.has(x)) && <button className="btn" onClick={() => setDays(doneDates, true)} title="Свернуть дни, где все операции исполнены">Свернуть исполненные</button>}
+            <button className="btn" onClick={() => setDays(dates, anyOpen)} title="Свёрнутые дни остаются свёрнутыми и после перезахода">{anyOpen ? 'Свернуть все дни' : 'Развернуть все дни'}</button>
+          </>;
+        })()}
+        {v && (() => {
           // 30.11: выбрать все строки месяца (с учётом фильтра и поиска) — чтобы удалить или перенести одним махом
           const visible = v.days.flatMap(d => d.ops.filter(match)).map(o => o.id);
           const all = visible.length > 0 && visible.every(id => sel.has(id));
@@ -424,15 +614,23 @@ function CalendarTab({ month, setMonth, meta, linkForm, onLinkFormUsed, onMetaCh
           const filtered = filter !== 'all' || q.trim();
           if (!ops.length && (!showEmpty || filtered) && d.date !== v.today) return null;
           const past = d.date < v.settings.balanceDate;
+          const folded = ops.length > 0 && collapsed.has(d.date);
+          const list = d.ops.map(x => x.id);
+          const closedN = ops.filter(o => o.status === 'Исполнено' || o.status === 'Отменено' || o.status === 'Перенесено').length;
           return (
-            <section key={d.date} id={`fin-d-${d.date}`} className={`fin-day ${d.date === v.today ? 'today' : ''} ${isWeekend(d.date) ? 'we' : ''} ${past ? 'past' : ''}`}>
-              <header>
+            <section key={d.date} id={`fin-d-${d.date}`} className={`fin-day ${d.date === v.today ? 'today' : ''} ${isWeekend(d.date) ? 'we' : ''} ${past ? 'past' : ''} ${folded ? 'folded' : ''} ${dnd.dayCls(d.date)}`}>
+              {/* 10.12: нажатие на строку с датой сворачивает / разворачивает день (запоминается); сюда же можно бросить строку из другого дня */}
+              <header {...dnd.day(d.date, list)} className={ops.length ? 'fin-fold-h' : ''} title={ops.length ? (folded ? 'Развернуть день' : 'Свернуть день') : undefined}
+                onClick={e => { if (ops.length && !(e.target as HTMLElement).closest('button, input, label, a')) toggleDay(d.date); }}>
                 <div className="fin-date">
+                  {ops.length > 0 && <button type="button" className="fin-fold" aria-expanded={!folded} aria-label={folded ? `Развернуть ${ddmm(d.date)}` : `Свернуть ${ddmm(d.date)}`} onClick={() => toggleDay(d.date)}>
+                    {folded ? <CaretRightIcon size={18} weight="bold" /> : <CaretDownIcon size={18} weight="bold" />}</button>}
                   {ops.length > 0 && (() => { const all = ops.every(o => sel.has(o.id)); return (
                     <label className="fin-day-all" title="Выбрать все операции дня — чтобы скопировать или перенести">
                       <input type="checkbox" checked={all} onChange={e => toggle(ops.map(o => o.id), e.target.checked)} aria-label={`Выбрать все операции ${ddmm(d.date)}`} />
                     </label>); })()}
                   <b>{Number(d.date.slice(8, 10))}</b><span>{MONTHS_GEN[Number(d.date.slice(5, 7)) - 1]}, {wd(d.date)}{d.date === v.today ? ' · сегодня' : ''}</span>
+                  {folded && <span className={`fin-fold-n ${closedN === ops.length ? 'done' : ''}`}>{ops.length} {ops.length === 1 ? 'операция' : ops.length < 5 ? 'операции' : 'операций'}{closedN === ops.length ? ' · все исполнены' : closedN ? ` · исполнено ${closedN}` : ''}</span>}
                 </div>
                 <div className="fin-daysum">
                   {d.in > 0 && <span className="in">+{rub(d.in)}</span>}
@@ -443,44 +641,7 @@ function CalendarTab({ month, setMonth, meta, linkForm, onLinkFormUsed, onMetaCh
                 </div>
                 <button className="btn btn-sm fin-add" aria-label="Добавить операцию в этот день" onClick={() => setForm({ date: d.date, type: 'out', status: 'План' })}><PlusIcon /></button>
               </header>
-              {ops.map(o => (
-                <div key={o.id} className={`fin-op ${o.type} st-${STATUS_CLASS[o.status]} ${sel.has(o.id) ? 'sel' : ''} ${dnd.cls(o.id)}`} {...dnd.row(o.id, d.date, d.ops.map(x => x.id))}>
-                  <span className="fin-mark">
-                    {d.ops.length > 1 ? <span className="fin-grip" title="Потяните мышкой вверх или вниз, чтобы поменять порядок в дне" {...dnd.grip(o.id, d.date)}><DotsSixVerticalIcon /></span> : <span className="fin-grip off" />}
-                    <input type="checkbox" checked={sel.has(o.id)} onChange={e => toggle([o.id], e.target.checked)} aria-label={`Выбрать «${o.cat || o.descr}»`} />
-                    <span className={`fin-dot ${o.type}`} aria-hidden />
-                  </span>
-                  {/* 21.11: всё в одну строку — операция жирным, дальше описание · счёт · товары · комментарий; целиком — в подсказке и в окне */}
-                  {(() => {
-                    const rest = [o.cat ? o.descr : '', o.account, o.items?.length ? '📦 ' + itemsLabel(o.items) : '', o.comment].filter(Boolean);
-                    return (
-                      <div className="fin-what" onClick={() => setForm(o)} role="button" tabIndex={0} onKeyDown={e => { if (e.key === 'Enter') setForm(o); }}
-                        title={[o.cat || o.descr, ...rest].join('\n')}>
-                        <b>{o.cat || o.descr}</b>{rest.length ? <span className="fin-rest"> · {rest.join(' · ')}</span> : null}
-                      </div>
-                    );
-                  })()}
-                  <div className={`fin-sum ${o.type}`}>
-                    {(() => { const a = o.status === 'Исполнено' && o.fact !== null ? o.fact : o.plan; return `${a ? (o.type === 'in' ? '+' : '−') : ''}${rub(a)}`; })()}
-                    {o.status === 'Исполнено' && o.fact !== null && o.fact !== o.plan && <span className="muted">план {rub(o.plan)}</span>}
-                  </div>
-                  <div className="fin-st">
-                    <button className={`fin-pill ${STATUS_CLASS[o.status]}`} onClick={e => openMenu(o.id, e.currentTarget)}>{o.status} <CaretDownIcon size={14} /></button>
-                    {menu === o.id && menuAt && createPortal(<>
-                      <div className="fin-menu-back" onClick={() => setMenu(null)} />
-                      <div className="fin-menu fin-menu-float" style={menuAt} role="menu">
-                        {OP_STATUSES.map(s => <button key={s} className={s === o.status ? 'on' : ''} onClick={() => void setStatus(o, s)}>{s}</button>)}
-                      </div>
-                    </>, document.body)}
-                  </div>
-                  <div className="fin-tools">
-                    {o.key && /^INV-[^#]+#(body|%end)$/.test(o.key) && o.status !== 'Исполнено' && o.status !== 'Отменено' &&
-                      <button className="btn btn-sm fin-prolong" title="Не возвращаем в этом месяце — продлить вклад: выберите на сколько месяцев; тело + проценты станут новым вкладом" onClick={() => void prolongYear(o)}>Продлить</button>}
-                    <button className="btn btn-sm" aria-label="Изменить" onClick={() => setForm(o)}><PencilSimpleIcon /></button>
-                    <button className="btn btn-sm" aria-label="Удалить" onClick={() => void remove(o)}><TrashIcon /></button>
-                  </div>
-                </div>
-              ))}
+              {!folded && calRows(ops).map(r => (r.ops.length === 1 ? opRow(r.ops[0], d.date, list) : groupRow(r, d.date, list)))}
               {!ops.length && <div className="fin-empty muted">Нет операций</div>}
             </section>
           );
@@ -732,6 +893,8 @@ function DealForm({ dlg, meta, today, onClose, onSaved }: { dlg: DealDialog; met
   const num = (s: string) => Number(s.replace(/\s/g, '').replace(',', '.'));
   const title = { new: 'Новый вклад', edit: `Изменить вклад ${d?.id}`, pay: `Выплата процентов · ${d?.name}`, return: `Возврат вклада · ${d?.name}`, prolong: `Продлить вклад · ${d?.name}`, quick: `Продлить вклад · ${d?.person}` }[dlg.kind];
   const [months, setMonths] = useState('12'); const [qInt, setQInt] = useState(true);
+  // 10.12: при продлении можно сменить ставку и порядок выплаты процентов
+  const [qRate, setQRate] = useState(String(d?.rate ?? '')); const [qMode, setQMode] = useState<DealCalc['mode']>(d?.mode ?? 'Ежемесячно');
   const save = async () => {
     setBusy(true);
     try {
@@ -740,7 +903,8 @@ function DealForm({ dlg, meta, today, onClose, onSaved }: { dlg: DealDialog; met
       else if (dlg.kind === 'return') await apiPost('/api/finance/investors/move', { move: { dealId: d!.id, kind: 'Возврат тела', date: f.date, amount: num(f.amount), comment: f.comment } });
       else if (dlg.kind === 'quick') {
         const m = num(months); if (!(m >= 1 && m <= 60)) { setErr('Срок — от 1 до 60 месяцев'); return; }
-        await apiPost('/api/finance/investors/prolong-year', { id: d!.id, months: m, addInt: qInt });
+        const rt = num(qRate); if (!(rt > 0 && rt <= 100)) { setErr('Ставка — от 0 до 100 % годовых'); return; }
+        await apiPost('/api/finance/investors/prolong-year', { id: d!.id, months: m, addInt: qInt, rate: rt, mode: qMode });
       }
       else await apiPost('/api/finance/investors/prolong', { id: d!.id, name: f.name, start: f.start, amount: num(f.amount) + (f.addInt ? d!.remInt : 0), rate: num(f.rate), term: num(f.term), mode: f.mode, comment: f.comment });
       onSaved();
@@ -751,9 +915,10 @@ function DealForm({ dlg, meta, today, onClose, onSaved }: { dlg: DealDialog; met
     const q = d!; const start = q.end >= today ? q.end : today; const m = num(months);
     const amt = Math.round(q.remBody + (qInt ? q.remInt : 0));
     const end = m >= 1 && m <= 60 ? addMonths(start, m) : null;
+    const rt = num(qRate); const perMonth = rt > 0 ? Math.round(amt * rt / 100 / 12) : 0;
     return (
       <Modal title={title} onClose={onClose}>
-        <p className="muted">{q.id} · {rub(q.amount)} · {q.rate}% · до {ddmmyy(q.end)}. Новый вклад начнётся с {ddmmyy(start)} под ту же ставку; старый станет «Пролонгирован».</p>
+        <p className="muted">{q.id} · {rub(q.amount)} · {q.rate}% · {q.mode === 'Ежемесячно' ? '% ежемесячно' : '% в конце срока'} · до {ddmmyy(q.end)}. Новый вклад начнётся с {ddmmyy(start)}; старый станет «Пролонгирован».</p>
         <div className="fin-grid2">
           <Field label="На сколько месяцев">
             <div className="fin-seg" role="group" aria-label="Срок продления">
@@ -761,9 +926,13 @@ function DealForm({ dlg, meta, today, onClose, onSaved }: { dlg: DealDialog; met
               <input className="input fin-months" inputMode="numeric" value={months} onChange={e => setMonths(e.target.value)} aria-label="Другой срок, месяцев" />
             </div>
           </Field>
+          <Field label="Ставка, % годовых"><input className="input" inputMode="decimal" value={qRate} onChange={e => setQRate(e.target.value)} /></Field>
+          <Field label="Проценты">
+            <select className="input" value={qMode} onChange={e => setQMode(e.target.value as DealCalc['mode'])}><option>Ежемесячно</option><option>В конце срока</option></select>
+          </Field>
           {q.remInt > 0 && <label className="fin-check wide"><input type="checkbox" checked={qInt} onChange={e => setQInt(e.target.checked)} /> Прибавить проценты {rub(q.remInt)} к сумме вклада{qInt ? '' : ' (иначе — выплатить их ' + ddmmyy(start) + ')'}</label>}
         </div>
-        <p className="fin-quick-sum">Новый вклад: <b>{rub(amt)}</b>{end ? <> с {ddmmyy(start)} по {ddmmyy(end)}</> : ''} · {q.rate}% · {q.mode === 'Ежемесячно' ? '% ежемесячно' : '% в конце срока'}</p>
+        <p className="fin-quick-sum">Новый вклад: <b>{rub(amt)}</b>{end ? <> с {ddmmyy(start)} по {ddmmyy(end)}</> : ''} · {qRate}% · {qMode === 'Ежемесячно' ? `проценты каждый месяц по ${rub(perMonth)}, тело в конце` : `проценты ${rub(Math.round(perMonth * m || 0))} и тело в конце срока`}</p>
         <p className="muted">Поменять срок этого же вклада (дали на 2 месяца, решили на 6) — кнопка «Изменить срок» у вклада. Нажали по ошибке — у нового вклада будет кнопка «Отменить продление».</p>
         {err && <div className="fin-alert">{err}</div>}
         <div className="fin-actions"><button className="btn" onClick={onClose}>Отмена</button><button className="btn btn-primary" disabled={busy || !end} onClick={save}><CheckIcon /> Продлить</button></div>

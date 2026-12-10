@@ -2646,3 +2646,15 @@ code {
 .act-note-text { white-space: pre-wrap; overflow-wrap: anywhere; }
 .act-note-meta { display: flex; justify-content: space-between; align-items: center; font-size: 15px; }
 .act-note-input { width: 100%; resize: vertical; font-size: 17px; }
+
+/* 10.12: кнопка «Ассистент» внизу левого меню (вместо плавающей справа) */
+.sidebar-ai { margin-top: auto; padding: 12px 4px 4px; }
+.ai-dock { display: flex; align-items: center; gap: 10px; width: 100%; padding: 11px 14px; border: 0; border-radius: 12px; cursor: pointer;
+  background: linear-gradient(135deg, #6366f1, #8b5cf6); color: #fff; font: inherit; font-size: var(--sa-body, 17px); font-weight: 600;
+  box-shadow: 0 6px 16px rgba(99, 102, 241, .3); }
+.ai-dock:hover, .ai-dock.on { filter: brightness(1.07); }
+.ai-dock-n { margin-left: auto; background: #fff; color: #6366f1; font-size: 15px; font-weight: 700; border-radius: 10px; padding: 1px 7px; }
+.app.sidebar-collapsed .ai-dock { justify-content: center; padding: 11px 0; }
+.sidebar-ai { position: sticky; bottom: 0; z-index: 2; background: inherit; padding-bottom: 12px; }
+/* меню не влезает по высоте (окно ~900 px) — прокручивается, «Ассистент» всегда виден внизу */
+.sidebar { overflow-x: hidden; overflow-y: auto; scrollbar-width: thin; }

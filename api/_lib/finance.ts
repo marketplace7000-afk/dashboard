@@ -157,8 +157,16 @@ export async function refreshBalance(who: string): Promise<{ settings: FinSettin
 
 const rowDeal = (r: any): InvestorDeal => ({ id: r.id, person: r.person, name: r.name, start: r.start, amount: r.amount, rate: r.rate, term: r.term, mode: r.mode, status: r.status, fromId: r.from_id, comment: r.comment });
 const rowMove = (r: any): InvestorMove => ({ id: r.id, date: r.date, dealId: r.deal_id, kind: r.kind, amount: r.amount, comment: r.comment, source: r.source });
+/**
+ * 10.12: проценты, отмеченные «Исполнено» прямо в календаре (не кнопкой «Выплатить %»), — тоже выплата.
+ * Раньше они не попадали в выплаченное, и в конце срока вставала лишняя строка «остаток процентов».
+ * Строки, отмеченные кнопкой, уже есть в fin_move (у них в комментарии «лист «Инвесторы»») — их не считаем второй раз.
+ */
+const calendarIntMoves = (): InvestorMove[] => (finDb().prepare(`SELECT id, date, key, plan, fact, comment FROM fin_op WHERE status = 'Исполнено' AND key LIKE 'INV-%' AND cat = 'Инвестор — проценты'`).all() as any[])
+  .filter(r => String(r.key).includes('#%') && !String(r.comment ?? '').includes('лист «Инвесторы»'))
+  .map(r => ({ id: -r.id, date: r.date, dealId: String(r.key).split('#')[0], kind: 'Проценты' as MoveKind, amount: Number(r.fact ?? r.plan) || 0, comment: 'отмечено «Исполнено» в календаре', source: 'Календарь' }));
 export function dealsCalc(): DealCalc[] {
-  const moves = finDb().prepare('SELECT * FROM fin_move ORDER BY date, id').all().map(rowMove);
+  const moves = [...finDb().prepare('SELECT * FROM fin_move ORDER BY date, id').all().map(rowMove), ...calendarIntMoves()];
   return finDb().prepare('SELECT * FROM fin_deal ORDER BY id').all().map(rowDeal).map((d: InvestorDeal) => dealCalc(d, moves));
 }
 const rowLoan = (r: any): Loan => ({ id: r.id, lender: r.lender, contract: r.contract, purpose: r.purpose, issued: r.issued, amount: r.amount, received: r.received, price: r.price,
@@ -319,6 +327,13 @@ function insertOps(list: NewOp[], who: string) { const st = finDb().prepare(INS)
 export function orderDay(body: any, who: string): { ops: FinOp[] } {
   const date = String(body?.date ?? ''); if (!isDate(date)) throw new Error('укажите дату');
   const ids = (Array.isArray(body?.ids) ? body.ids : []).map(Number).filter((n: number) => n > 0);
+  // 10.12: строку перетащили из другого дня — сначала переносим её на эту дату (статус и ключ не меняются)
+  const foreign = ids.length ? (finDb().prepare(`SELECT id, date FROM fin_op WHERE id IN (${ids.map(() => '?').join(',')}) AND date <> ?`).all(...ids, date) as Array<{ id: number; date: string }>) : [];
+  if (foreign.length > 50) throw new Error('за раз — не больше 50 строк');
+  if (foreign.length) {
+    tx(() => { const st = finDb().prepare('UPDATE fin_op SET date = ?, updated_at = ?, updated_by = ? WHERE id = ?'); for (const f of foreign) st.run(date, now(), who, f.id); });
+    log(who, 'op.move', { ids: foreign.map(f => f.id), to: date, from: foreign.map(f => f.date), how: 'перетащили мышкой' });
+  }
   const day = allOps().filter(o => o.date === date).sort(dayOrder);
   const dayIds = new Set(day.map(o => o.id));
   // строки дня, которых нет в списке (добавил кто-то другой), — в конец, в прежнем порядке
@@ -650,11 +665,18 @@ export function prolongYear(body: any, who: string): DealCalc {
   const months = body?.months === undefined ? 12 : Math.round(Number(body.months));
   if (!(months >= 1 && months <= 60)) throw new Error('срок продления — от 1 до 60 месяцев');
   const addInt = body?.addInt !== false;
-  const amount = Math.round(c.remBody + (addInt ? c.remInt : 0)); if (!(amount > 0)) throw new Error('по вкладу ничего не осталось — продлевать нечего');
+  // 10.12: при продлении можно сменить ставку и порядок выплаты процентов (было 25 % в конце срока → 18 % ежемесячно)
+  const rate = body?.rate === undefined || body?.rate === null || body?.rate === '' ? c.rate : Number(body.rate);
+  if (!(rate > 0 && rate <= 100)) throw new Error('ставка — от 0 до 100 % годовых');
+  const mode = body?.mode === 'Ежемесячно' || body?.mode === 'В конце срока' ? body.mode : c.mode;
+  const int = Math.round(c.remInt);
+  const amount = Math.round(c.remBody + (addInt ? int : 0)); if (!(amount > 0)) throw new Error('по вкладу ничего не осталось — продлевать нечего');
   const today = mskToday(); const start = c.end >= today ? c.end : today;
   const r = (n: number) => Math.round(n).toLocaleString('ru-RU');
-  return prolong({ id: c.id, name: c.name, start, amount, rate: c.rate, term: months, mode: c.mode,
-    comment: addInt ? `продление ${c.id} на ${months} мес.: тело ${r(c.remBody)} + проценты ${r(c.remInt)} ₽` : `продление ${c.id} на ${months} мес.; проценты ${r(c.remInt)} ₽ выплачиваются отдельно` }, who);
+  const cond = rate !== c.rate || mode !== c.mode ? `, ${rate}% ${mode === 'Ежемесячно' ? 'ежемесячно' : 'в конце срока'}` : '';
+  return prolong({ id: c.id, name: c.name, start, amount, rate, term: months, mode,
+    comment: addInt ? `продление ${c.id} на ${months} мес.${cond}: тело ${r(c.remBody)} + проценты ${r(int)} ₽`
+      : `продление ${c.id} на ${months} мес.${cond}${int > 0.5 ? `; проценты ${r(int)} ₽ выплачиваются отдельно` : ''}` }, who);
 }
 /**
  * Отменить продление (07.12): новый вклад удаляется, старый снова «Действует» со своим графиком.
@@ -685,8 +707,8 @@ export function prolong(body: any, who: string): DealCalc {
   if (old.status !== 'Действует') throw new Error('продлить можно только действующий вклад');
   const oc = dealsCalc().find(x => x.id === old.id)!;
   // 07.12: проценты, которые не прибавили к новому вкладу, не теряются — строка к выплате в дату окончания старого
-  const intLeft = Math.max(0, Math.round(oc.remBody + oc.remInt - Number(body?.amount ?? 0)));
-  const keepInt = Math.min(Math.round(oc.remInt), intLeft);
+  const int = Math.round(oc.remInt);
+  const keepInt = Math.min(int, Math.max(0, Math.round(oc.remBody + int - Number(body?.amount ?? 0))));
   let created: DealCalc | null = null;
   tx(() => {
     finDb().prepare(`UPDATE fin_deal SET status='Пролонгирован' WHERE id=?`).run(old.id);

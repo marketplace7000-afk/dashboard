@@ -117,6 +117,26 @@ const check = (name: string, got: unknown, want: unknown) => {
       [n3.amount, n3.term, n3.end, kept?.plan, kept?.date], [1000000, 3, '2027-09-15', remInt, '2027-06-15']);
     let ue = ''; try { f.unprolong({ id: deal.id }, 'проверка'); } catch (e) { ue = (e as Error).message; }
     check('отменить можно только продление', ue, 'этот вклад — не продление');
+
+    // 10.12: случай Светланы — 1 300 000 под 25 % на 2 мес., проценты в конце; проценты отметили «Исполнено» прямо в календаре,
+    // тело продлеваем на год под 18 % с выплатой процентов каждый месяц
+    const sv = f.saveDeal({ person: 'Светлана', name: 'Вклад С', start: '2026-10-13', amount: 1300000, rate: 25, term: 2, mode: 'В конце срока' }, 'проверка');
+    const svRows = (id: string) => f.allOps().filter(o => o.key?.startsWith(id + '#'));
+    const svInt = svRows(sv.id).find(o => o.key === `${sv.id}#%end`)!;
+    f.saveOp({ ...svInt, status: 'Исполнено', fact: svInt.plan }, 'Владелец');
+    check('проценты, отмеченные «Исполнено» в календаре, считаются выплаченными', f.dealsCalc().find(d => d.id === sv.id)!.remInt, 0);
+    const sv2 = f.prolongYear({ id: sv.id, months: 12, addInt: false, rate: 18, mode: 'Ежемесячно' }, 'проверка');
+    const sv2Rows = svRows(sv2.id).sort((a, b) => a.date.localeCompare(b.date));
+    check('продление 1 300 000 на год под 18 % ежемесячно: 12 выплат по 19 500, тело 13.12.2027, лишних строк у старого нет',
+      [sv2.amount, sv2.rate, sv2.mode, sv2.start, sv2Rows.filter(o => o.cat === 'Инвестор — проценты').length, sv2Rows[0].plan, sv2Rows[0].date,
+        sv2Rows.find(o => o.key === `${sv2.id}#body`)?.date, svRows(sv.id).map(o => o.status)],
+      [1300000, 18, 'Ежемесячно', '2026-12-13', 12, 19500, '2027-01-01', '2027-12-13', ['Исполнено']]);
+
+    // 10.12: строку перетащили в другой день — переезжает на новую дату и встаёт на своё место
+    const [m1, m2] = ['2026-12-16', '2026-12-13'].map(date => f.saveOp({ date, type: 'out', cat: 'Статья', descr: 'перенос ' + date, plan: 100, fact: null, status: 'План', account: '', resp: '', comment: '', key: null }, 'проверка'));
+    f.orderDay({ date: '2026-12-13', ids: [m1.id, m2.id] }, 'проверка');
+    check('перетащили с 16.12 на 13.12: дата сменилась, порядок как бросили',
+      f.allOps().filter(o => o.id === m1.id || o.id === m2.id).map(o => [o.id, o.date, o.pos]), [[m1.id, '2026-12-13', 1], [m2.id, '2026-12-13', 2]]);
   } finally { f.closeFinDb(); rmSync(dir, { recursive: true, force: true }); }
   if (fails) { console.error(`check-fin-tpl: ошибок ${fails}`); process.exit(1); }
   console.log('check-fin-tpl: всё верно');

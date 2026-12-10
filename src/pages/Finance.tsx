@@ -622,6 +622,7 @@ function CalendarTab({ month, setMonth, meta, linkForm, onLinkFormUsed, onMetaCh
               {/* 10.12: нажатие на строку с датой сворачивает / разворачивает день (запоминается); сюда же можно бросить строку из другого дня */}
               <header {...dnd.day(d.date, list)} className={ops.length ? 'fin-fold-h' : ''} title={ops.length ? (folded ? 'Развернуть день' : 'Свернуть день') : undefined}
                 onClick={e => { if (ops.length && !(e.target as HTMLElement).closest('button, input, label, a')) toggleDay(d.date); }}>
+                <div className="fin-dhead">
                 <div className="fin-date">
                   {ops.length > 0 && <button type="button" className="fin-fold" aria-expanded={!folded} aria-label={folded ? `Развернуть ${ddmm(d.date)}` : `Свернуть ${ddmm(d.date)}`} onClick={() => toggleDay(d.date)}>
                     {folded ? <CaretRightIcon size={18} weight="bold" /> : <CaretDownIcon size={18} weight="bold" />}</button>}
@@ -630,11 +631,15 @@ function CalendarTab({ month, setMonth, meta, linkForm, onLinkFormUsed, onMetaCh
                       <input type="checkbox" checked={all} onChange={e => toggle(ops.map(o => o.id), e.target.checked)} aria-label={`Выбрать все операции ${ddmm(d.date)}`} />
                     </label>); })()}
                   <b>{Number(d.date.slice(8, 10))}</b><span>{MONTHS_GEN[Number(d.date.slice(5, 7)) - 1]}, {wd(d.date)}{d.date === v.today ? ' · сегодня' : ''}</span>
-                  {folded && <span className={`fin-fold-n ${closedN === ops.length ? 'done' : ''}`}>{ops.length} {ops.length === 1 ? 'операция' : ops.length < 5 ? 'операции' : 'операций'}{closedN === ops.length ? ' · все исполнены' : closedN ? ` · исполнено ${closedN}` : ''}</span>}
+                </div>
+                {/* 10.12: у свёрнутого дня — сколько операций; свой столбец, чтобы не налезать на суммы */}
+                <div className={`fin-fold-n ${folded && closedN === ops.length ? 'done' : ''}`} title={folded ? `${ops.length} операций, исполнено ${closedN}` : undefined}>
+                  {folded && <>{ops.length} {ops.length % 10 === 1 && ops.length % 100 !== 11 ? 'операция' : [2, 3, 4].includes(ops.length % 10) && ![12, 13, 14].includes(ops.length % 100) ? 'операции' : 'операций'}{closedN === ops.length ? ' · ✓ все' : closedN ? ` · ✓ ${closedN}` : ''}</>}
+                </div>
                 </div>
                 <div className="fin-daysum">
-                  {d.in > 0 && <span className="in">+{rub(d.in)}</span>}
-                  {d.out > 0 && <span>−{rub(d.out)}</span>}
+                  <span className="in">{d.in > 0 ? `+${rub(d.in)}` : ''}</span>
+                  <span>{d.out > 0 ? `−${rub(d.out)}` : ''}</span>
                 </div>
                 <div className={`fin-end ${d.signal ?? ''}`} title="Остаток на счетах на вечер этого дня">
                   {d.end !== null ? <>на вечер <b>{rub(d.end)}</b></> : <span className="muted">прошло</span>}

@@ -615,3 +615,24 @@
   .fin-st { justify-self: start; }
   .fin-tools { justify-content: flex-end; }
 }
+
+/* 10.12 вечер: строка с датой — дата и «сколько операций» слева, дальше столбцы постоянной ширины:
+   приход · расход · остаток на вечер · «+». Одинаково у всех дней, ничего не налезает друг на друга */
+.fin-day:not(.fin-tpl) > header .fin-dhead { display: flex; align-items: center; gap: 14px; min-width: 0; }
+.fin-day:not(.fin-tpl) > header .fin-date { white-space: nowrap; flex: 0 0 auto; align-items: center; }
+.fin-day:not(.fin-tpl) > header .fin-fold-n { flex: 1 1 auto; min-width: 0; font-size: var(--sa-small); color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.fin-day:not(.fin-tpl) > header .fin-fold-n.done { color: var(--good); }
+.fin-day:not(.fin-tpl) > header .fin-daysum { white-space: nowrap; display: grid; grid-template-columns: 150px 150px; gap: 12px; justify-items: end; }
+.fin-day:not(.fin-tpl) > header .fin-end { min-width: 240px; text-align: right; }
+@media (min-width: 901px) {
+  .fin-day:not(.fin-tpl) > header { grid-template-columns: minmax(0, 1fr) auto auto auto; gap: 16px; }
+}
+@media (max-width: 900px) {
+  .fin-day:not(.fin-tpl) > header .fin-daysum { display: flex; gap: 14px; }
+  .fin-day:not(.fin-tpl) > header .fin-end { min-width: 0; }
+}
+@media (max-width: 640px) {
+  .fin-day:not(.fin-tpl) > header .fin-dhead { flex-wrap: wrap; row-gap: 2px; }
+  .fin-day:not(.fin-tpl) > header .fin-fold-n { flex-basis: 100%; padding-left: 2px; }
+  .fin-day:not(.fin-tpl) > header .fin-fold-n:empty { display: none; }
+}

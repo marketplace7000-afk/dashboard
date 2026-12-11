@@ -7,7 +7,7 @@
 
 import { logAiUsage, calcCost } from './aiUsage';
 import { modelFor, areaForAgent } from './aiModels';
-import { DEFAULT_AI_MODELS } from '../../shared/aiModels';
+import { DEFAULT_AI_MODELS, CLAUDE_AI_MODELS } from '../../shared/aiModels';
 import { getSettings } from './settings';
 
 // Anthropic гео-блокирует РФ-IP (403 "Request not allowed"). На московском
@@ -246,7 +246,7 @@ export async function callAnthropic(opts: AnthropicOptions): Promise<{ text: str
     const viaGpt = await callOpenAi(opts, model);
     if (viaGpt) return viaGpt;
     // Запасной путь — Claude: выбор владельца до переключения на GPT, иначе умолчание раздела.
-    model = getSettings().aiModelsBeforeGpt?.[area] || DEFAULT_AI_MODELS[area] || DEFAULT_MODEL;
+    model = getSettings().aiModelsBeforeGpt?.[area] || CLAUDE_AI_MODELS[area] || DEFAULT_MODEL;
   }
 
   const apiKey = process.env.ANTHROPIC_API_KEY;
@@ -420,6 +420,53 @@ export async function pingAnthropic(force = false): Promise<AiKeyStatus> {
     }
   })();
   return pingInFlight;
+}
+
+// ─── Живая проверка GPT (11.12.2026) ────────────────────────────────────────
+// Когда разделы работают на GPT, «Расход на нейросеть» показывает состояние ключа
+// OpenAI (он лежит в Vercel, проверяем через мост тем же дешёвым запросом).
+let lastGptPing: AiKeyStatus | null = null;
+
+function classifyGpt(status: number, body: string): { state: AiKeyState; detail: string } {
+  const low = body.toLowerCase();
+  if (/insufficient_quota|billing|credit_balance|exceeded your current quota/.test(low)) {
+    return { state: 'no_credit', detail: 'Деньги на счёте OpenAI закончились. Пополните баланс на platform.openai.com → Billing (там же автопополнение).' };
+  }
+  if (status === 503 && /openai_key_missing/.test(low)) return { state: 'not_configured', detail: 'Ключ OpenAI не вставлен в мост на Vercel.' };
+  if (status === 401 || status === 403) return { state: 'invalid_key', detail: `Ключ OpenAI не принят (${status}). Нужен новый ключ на странице ключей бота.` };
+  if (status === 429) return { state: 'ok', detail: 'Ключ работает, сейчас упёрлись в лимит запросов.' };
+  if (status >= 500) return { state: 'unreachable', detail: `OpenAI или мост отвечает ${status}. Это не ключ.` };
+  return { state: 'unreachable', detail: `Неожиданный ответ ${status}: ${body.slice(0, 120)}` };
+}
+
+export async function pingGpt(force = false): Promise<AiKeyStatus> {
+  if (!force && lastGptPing && Date.now() - lastGptPing.checkedAt < PING_TTL_MS) return lastGptPing;
+  const model = 'gpt-6-luna';
+  if (!OPENAI_PROXY_URL || !OPENAI_RELAY_SECRET) {
+    return { state: 'not_configured', detail: 'Мост к GPT не настроен на сервере (OPENAI_PROXY_URL).', model, checkedAt: Date.now() };
+  }
+  try {
+    const r = await fetch(OPENAI_PROXY_URL, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'x-relay-secret': OPENAI_RELAY_SECRET },
+      body: JSON.stringify({ model, input: '.', max_output_tokens: 16, store: false }),
+      signal: AbortSignal.timeout(20_000),
+    });
+    const text = await r.text();
+    lastGptPing = r.ok
+      ? { state: 'ok', detail: 'Ключ OpenAI работает, деньги есть.', model, checkedAt: Date.now() }
+      : { ...classifyGpt(r.status, text), model, checkedAt: Date.now() };
+  } catch (e) {
+    lastGptPing = { state: 'unreachable', detail: `Не достучались до моста GPT: ${(e as Error)?.message ?? e}.`, model, checkedAt: Date.now() };
+  }
+  return lastGptPing;
+}
+
+/** Проверка того поставщика, на котором работает большинство разделов. */
+export async function pingAi(force = false): Promise<AiKeyStatus & { provider: 'gpt' | 'claude' }> {
+  const models = Object.values({ ...DEFAULT_AI_MODELS, ...(getSettings().aiModels ?? {}) });
+  const gpt = models.filter(m => isGptModel(m)).length * 2 >= models.length;
+  return gpt ? { ...(await pingGpt(force)), provider: 'gpt' } : { ...(await pingAnthropic(force)), provider: 'claude' };
 }
 
 /** Скачивает картинку и возвращает base64 + media_type. Нужно для vision-запросов. */

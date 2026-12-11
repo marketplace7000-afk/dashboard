@@ -86,7 +86,7 @@ export function Reviews() {
           </div>
           {ov && (
             <div className="rv-stat rv-stat--budget" title={`Общий лимит ключа — до ${usd(ov.settings.keyBudgetUsd)} в месяц`}>
-              <span className="rv-stat-label">Claude в этом месяце</span>
+              <span className="rv-stat-label">ИИ в этом месяце</span>
               <span className="rv-budget"><b>{usd(spend)}</b> из {usd(budget)}</span>
               <span className={`rv-meter${spendPct >= 100 ? ' is-bad' : spendPct >= 80 ? ' is-warn' : ''}`}><span style={{ width: `${spendPct}%` }} /></span>
             </div>
@@ -100,7 +100,7 @@ export function Reviews() {
       {ov && budget > 0 && spend >= budget * 0.8 && (
         <div className="rv-callout rv-callout--warn">
           <WarningIcon size={18} />
-          <span>{spend >= budget ? 'Подлимит на Claude исчерпан — новые черновики не готовятся до следующего месяца или до увеличения лимита в «Настройках».' : 'Израсходовано 80% подлимита на Claude — включён экономный режим.'}</span>
+          <span>{spend >= budget ? 'Подлимит на ИИ исчерпан — новые черновики не готовятся до следующего месяца или до увеличения лимита в «Настройках».' : 'Израсходовано 80% подлимита на Claude — включён экономный режим.'}</span>
         </div>
       )}
       {ovErr && <div className="rv-callout rv-callout--bad"><WarningIcon size={18} /><span>Не удалось загрузить сводку: {ovErr}</span></div>}
@@ -633,7 +633,7 @@ function LogTab() {
   return (
     <div className="rv-log">
       <section className="rv-panel">
-        <h2>Расход Claude по дням</h2>
+        <h2>Расход ИИ по дням</h2>
         {!byDay.length && <div className="rv-muted">Вызовов ещё не было.</div>}
         <dl className="rv-kv">
           {byDay.map(([day, x]) => <div key={day}><dt>{day}</dt><dd>{usd(x.cost)} · {x.calls} выз.</dd></div>)}
@@ -667,7 +667,7 @@ function SettingsTab({ ov, onSaved }: { ov: ReviewsOverview; onSaved: (s: Review
       <div className="field"><label className="field-label">Ссылка на папку Яндекс.Диска (доступ по ссылке)</label>
         <input className="input" value={s.yandexDiskUrl} onChange={e => setS({ ...s, yandexDiskUrl: e.target.value })} placeholder="https://disk.yandex.ru/d/…" /></div>
       <div className="rv-settings-grid">
-        <div className="field"><label className="field-label">Подлимит раздела на Claude, $ в месяц</label>
+        <div className="field"><label className="field-label">Подлимит раздела на ИИ, $ в месяц</label>
           <input className="input" type="number" min={0} step={1} value={s.monthlyBudgetUsd} onChange={num('monthlyBudgetUsd')} /></div>
         <div className="field"><label className="field-label">Общий лимит ключа, $ в месяц (для подписи)</label>
           <input className="input" type="number" min={0} step={1} value={s.keyBudgetUsd} onChange={num('keyBudgetUsd')} /></div>

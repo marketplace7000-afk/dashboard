@@ -26,7 +26,7 @@ import { getOzonBuyerPrices } from './_lib/ozonBuyerPrices';
 import { getWbBoxTariffs } from './_lib/wbBoxTariffs';
 import { getWbStock } from './_lib/wbStock';
 import { getWbCardEcon } from './_lib/wbCardEcon';
-import { pingAnthropic } from './_lib/anthropic';
+import { pingAi } from './_lib/anthropic';
 import { readRecentAgg, getDailyLimitRub, getUsdRate } from './_lib/aiUsage';
 import { getLatestSnapshot } from './_lib/history';
 import { CRON_WARM_INTERVAL_MS } from './_lib/cronSchedule';
@@ -988,7 +988,7 @@ if (section === 'wb-stock') {
     // «всё хорошо», а каждый ИИ-блок отдавал 400. Теперь делаем дешёвый живой
     // запрос (ответ на один токен) и кэшируем результат на 10 минут.
     if (rest[0] === 'health') {
-      const st = await pingAnthropic(req.query.force === '1');
+      const st = await pingAi(req.query.force === '1');
       return res.status(200).json({
         ok: st.state === 'ok',
         configured: st.state !== 'not_configured',
@@ -998,7 +998,8 @@ if (section === 'wb-stock') {
         checkedAt: st.checkedAt,
         // Ссылка на консоль — единственное место, где виден остаток кредитов:
         // по API Anthropic его не отдаёт (см. комментарий в _lib/anthropic.ts).
-        consoleUrl: 'https://console.anthropic.com/settings/billing',
+        consoleUrl: st.provider === 'gpt' ? 'https://platform.openai.com/settings/organization/billing/overview' : 'https://console.anthropic.com/settings/billing',
+        provider: st.provider,
       });
     }
     // /api/ai/usage — статистика реальных трат.

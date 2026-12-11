@@ -35,7 +35,7 @@ export function costOf(model: string, usage: any): number {
 }
 
 export class BudgetExceeded extends Error {
-  constructor() { super('Подлимит раздела на Claude исчерпан'); }
+  constructor() { super('Подлимит раздела на ИИ исчерпан'); }
 }
 
 export function budgetState(): { spent: number; limit: number; ratio: number } {
@@ -60,7 +60,7 @@ export async function askClaude(purpose: string, opts: {
   const cost = costOf(priced || opts.model, usage);
   // У моделей 5.x часть лимита может уйти на размышления — тогда текст обрезается.
   if (raw?.stop_reason === 'max_tokens') {
-    rlog('warn', `Claude упёрся в лимит токенов (${purpose})`, { model: opts.model, max_tokens: opts.max_tokens, out: usage.output_tokens });
+    rlog('warn', `ИИ упёрся в лимит токенов (${purpose})`, { model: opts.model, max_tokens: opts.max_tokens, out: usage.output_tokens });
   }
   addUsage(purpose, used, {
     in: usage.input_tokens ?? 0, out: usage.output_tokens ?? 0,

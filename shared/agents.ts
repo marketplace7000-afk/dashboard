@@ -98,7 +98,7 @@ export const SCENARIO_STAGES: Record<AgentTaskType, StageDef[]> = {
     { stage: 'collect_ours',        title: 'Воронка наших товаров',  counted: true  },
     { stage: 'collect_competitors', title: 'Данные по конкурентам',  counted: true  },
     { stage: 'ingest',              title: 'Отправка в дашборд',     counted: false },
-    { stage: 'analyze',             title: 'Анализ (Claude)',        counted: false },
+    { stage: 'analyze',             title: 'Анализ (ИИ)',        counted: false },
   ],
   // Отзывы Ozon из кабинета продавца (API отзывов закрыт на подписке владельца).
   // Только чтение: страница отзывов кабинета и её же запрос списка.

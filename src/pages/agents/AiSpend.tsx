@@ -123,8 +123,8 @@ export function AiSpend({ usage, health }: { usage: UsageResponse | null; health
               </table>
             )}
           <div className="ah-sub ah-ai-note">
-            Учёт платформы по ответам Anthropic, рубли по курсу {usage.fx ? `${usage.fx.rub.toFixed(2)} ₽${usage.fx.source === 'cbr' ? ' (ЦБ)' : ''}` : 'ЦБ'}.
-            Остаток на счету видно только в <a href={consoleUrl} target="_blank" rel="noreferrer">консоли Anthropic</a>.
+            Учёт платформы по ответам нейросети, рубли по курсу {usage.fx ? `${usage.fx.rub.toFixed(2)} ₽${usage.fx.source === 'cbr' ? ' (ЦБ)' : ''}` : 'ЦБ'}.
+            Остаток на счету видно только в <a href={consoleUrl} target="_blank" rel="noreferrer">{health?.provider === 'gpt' ? 'кабинете OpenAI' : 'консоли Anthropic'}</a>.
           </div>
         </div>
       )}

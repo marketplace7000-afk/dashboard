@@ -1,6 +1,14 @@
 /**
- * Какая модель Claude работает в каком разделе (21.10.2026, просьба владельца:
+ * Какая модель ИИ работает в каком разделе (21.10.2026, просьба владельца:
  * выбирать самому в «Настройках», без программиста).
+ *
+ * С 11.12.2026 (решение владельца) основной поставщик — GPT (OpenAI), Claude — запасной
+ * путь, если GPT не ответил. Модель для раздела подбирается по задаче — дёшево, но
+ * достаточно (правило для всех новых разделов, см. CLAUDE.md, раздел 7):
+ *   GPT-6 Luna    $0.1/$0.5 — простое и массовое: классификация, короткие шаблонные фразы, да/нет
+ *   GPT-6.1 Terra $1/$5     — тексты людям: ответы покупателям, сводки, переводы, чтение документов
+ *   GPT-6.2 Sol   $2/$10    — цифры и деньги, многошаговый анализ, работа с инструментами, решения
+ *   GPT-6.2 Astra $8/$40    — только по прямой просьбе владельца для редкого глубокого анализа
  *
  * Общий файл для сервера (api/_lib/aiModels.ts — подбор модели на каждый вызов)
  * и интерфейса (карточка «Модели ИИ» в «Настройках»). Новая модель или раздел
@@ -56,8 +64,11 @@ export const AI_MODEL_CHOICES: AiModelChoice[] = [
   { id: 'gpt-6.2-astra', provider: 'gpt', label: 'GPT-6.2 Astra', priceIn: 8, priceOut: 40, note: 'самая сильная у OpenAI — вдвое дороже Opus' },
 ];
 
-/** Выбор по умолчанию — решение владельца 21.10.2026. */
-export const DEFAULT_AI_MODELS: Record<AiArea, string> = {
+/**
+ * Модели Claude по разделам — запасной путь, если GPT не ответил, и кнопка «Вернуть Claude»
+ * (если не запомнен выбор владельца до перехода). Выбор владельца 21.10.2026.
+ */
+export const CLAUDE_AI_MODELS: Record<AiArea, string> = {
   reviews: 'claude-haiku-5-5',
   chats: 'claude-haiku-5-5',
   knowledge: 'claude-haiku-5-5',
@@ -73,13 +84,15 @@ export const DEFAULT_AI_MODELS: Record<AiArea, string> = {
 export const isGptId = (id: string | undefined) => /^gpt-/i.test(String(id || ''));
 
 /**
- * «Все разделы на GPT» (решение владельца 11.12.2026): поток ответов покупателям —
- * самая дешёвая GPT, анализ цифр (где был Opus) — GPT-6.2 Sol, вдвое дешевле Opus.
+ * GPT по разделам (решение владельца 11.12.2026) — по правилу выше: ответы покупателям
+ * и чтение документов — Terra (владелец сам поднимал их с Haiku до Sonnet, Luna слабее),
+ * анализ цифр (где был Opus) — Sol, вдвое дешевле Opus.
+ * Новый раздел обязан получить здесь модель по своей задаче.
  */
 export const GPT_AI_MODELS: Record<AiArea, string> = {
-  reviews: 'gpt-6-luna',
-  chats: 'gpt-6-luna',
-  knowledge: 'gpt-6-luna',
+  reviews: 'gpt-6.1-terra',
+  chats: 'gpt-6.1-terra',
+  knowledge: 'gpt-6.1-terra',
   dashboard: 'gpt-6.2-sol',
   prices: 'gpt-6.2-sol',
   assistant: 'gpt-6.2-sol',
@@ -87,6 +100,9 @@ export const GPT_AI_MODELS: Record<AiArea, string> = {
   competitors: 'gpt-6.2-sol',
   other: 'gpt-6.2-sol',
 };
+
+/** По умолчанию (раздел без выбора владельца, в том числе любой новый) — GPT. */
+export const DEFAULT_AI_MODELS: Record<AiArea, string> = GPT_AI_MODELS;
 
 /** Оставить только известные разделы и модели — мусор из запроса в настройки не попадёт. */
 export function cleanAiModels(raw: unknown): Partial<Record<AiArea, string>> {

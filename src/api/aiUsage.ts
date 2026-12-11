@@ -35,6 +35,8 @@ export type AiHealth = {
   model: string | null;
   checkedAt: number;
   consoleUrl: string;
+  /** На ком сейчас работает большинство разделов (11.12.2026). */
+  provider?: 'gpt' | 'claude';
 };
 
 let cached: { data: UsageResponse; ts: number } | null = null;

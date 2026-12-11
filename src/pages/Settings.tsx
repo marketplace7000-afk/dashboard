@@ -5,7 +5,7 @@ import { getOzonPerfCreds, setOzonPerfCreds, ozonPerfFetch } from '../api/ozonAd
 import { getGlobalSettings, saveGlobalSettings, defaultSettings, GlobalSettings } from '../utils/procurementLogic';
 import { fetchAppSettings, saveAppSettings, type AppSettings } from '../api/productEcon';
 import { apiGet, errText } from '../api/http';
-import { AI_AREAS, AI_MODEL_CHOICES, DEFAULT_AI_MODELS, GPT_AI_MODELS, isGptId, type AiArea } from '../../shared/aiModels';
+import { AI_AREAS, AI_MODEL_CHOICES, CLAUDE_AI_MODELS, DEFAULT_AI_MODELS, GPT_AI_MODELS, isGptId, type AiArea } from '../../shared/aiModels';
 
 const WB_SCOPES: WbScope[] = ['stats', 'prices', 'analytics', 'promotion', 'supplies'];
 
@@ -457,7 +457,7 @@ function AiModelsCard() {
     try {
       setSt(await saveAppSettings(to === 'gpt'
         ? { aiModels: GPT_AI_MODELS, ...(wasClaude ? { aiModelsBeforeGpt: st?.aiModels ?? {} } : {}) }
-        : { aiModels: { ...DEFAULT_AI_MODELS, ...(st?.aiModelsBeforeGpt ?? {}) } }));
+        : { aiModels: { ...CLAUDE_AI_MODELS, ...(st?.aiModelsBeforeGpt ?? {}) } }));
       setBulkDone(to === 'gpt' ? 'Все разделы работают на GPT' : 'Все разделы снова на Claude');
     } catch (e) { setError(errText(e)); }
     finally { setBulk(null); }

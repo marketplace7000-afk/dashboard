@@ -161,7 +161,7 @@ export function AiChatBubble({ currentPage, docked }: Props) {
           <SparkleIcon size={18} weight="fill" />
           <div>
             <div style={{ fontWeight: 600, fontSize: 17 }}>Ассистент</div>
-            <div style={{ fontSize: 15, opacity: 0.85 }}>Claude знает твои продажи, отзывы и рекламу</div>
+            <div style={{ fontSize: 15, opacity: 0.85 }}>ИИ знает твои продажи, отзывы и рекламу</div>
           </div>
         </div>
         <div className="row gap-8">

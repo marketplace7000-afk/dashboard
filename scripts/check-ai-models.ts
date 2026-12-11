@@ -9,7 +9,7 @@ process.env.SETTINGS_FILE = join(mkdtempSync(join(tmpdir(), 'av-ai-')), 'setting
 
 const { areaForAgent, modelFor } = await import('../api/_lib/aiModels');
 const { setSettings, getSettings } = await import('../api/_lib/settings');
-const { cleanAiModels, AI_MODEL_CHOICES, DEFAULT_AI_MODELS, GPT_AI_MODELS } = await import('../shared/aiModels');
+const { cleanAiModels, AI_MODEL_CHOICES, DEFAULT_AI_MODELS, GPT_AI_MODELS, CLAUDE_AI_MODELS } = await import('../shared/aiModels');
 const { isGptModel, toOpenAiMessage } = await import('../api/_lib/anthropic');
 const { calcCost } = await import('../api/_lib/aiUsage');
 const { costOf } = await import('../api/_lib/reviews/claude');
@@ -30,8 +30,8 @@ check('сводка конкурентов → Конкуренты', areaForAge
 check('незнакомая метка → Всё остальное', areaForAgent('card-audit'), 'other');
 
 console.log('Выбор владельца');
-check('по умолчанию отзывы — Haiku 5.5', modelFor('reviews'), 'claude-haiku-5-5');
-check('по умолчанию Дашборд — Opus 5.5', modelFor('dashboard'), 'claude-opus-5-5');
+check('по умолчанию отзывы — GPT-6.1 Terra (ответы людям)', modelFor('reviews'), 'gpt-6.1-terra');
+check('по умолчанию Дашборд — GPT-6.2 Sol (цифры)', modelFor('dashboard'), 'gpt-6.2-sol');
 setSettings({ aiModels: { reviews: 'claude-sonnet-5-5' } });
 check('выбрал Sonnet для отзывов — действует сразу', modelFor('reviews'), 'claude-sonnet-5-5');
 setSettings({ aiModels: { chats: 'claude-fable-5-1' } });
@@ -55,9 +55,12 @@ setSettings({ aiModels: GPT_AI_MODELS, aiModelsBeforeGpt: { reviews: 'claude-son
 check('прежний выбор Claude запоминается, мусор отбрасывается', getSettings().aiModelsBeforeGpt, { reviews: 'claude-sonnet-5-5' });
 setSettings({ aiModels: GPT_AI_MODELS });
 check('«Все разделы на GPT» сохраняется целиком', getSettings().aiModels, GPT_AI_MODELS);
-check('отзывы на самой дешёвой GPT', modelFor('reviews'), 'gpt-6-luna');
+check('отзывы на GPT-6.1 Terra', modelFor('reviews'), 'gpt-6.1-terra');
+check('по умолчанию — GPT во всех разделах (и в новых)', Object.values(DEFAULT_AI_MODELS).every(m => isGptModel(m)), true);
+check('у каждого раздела есть запасная модель Claude из списка', Object.values(CLAUDE_AI_MODELS).every(m => AI_MODEL_CHOICES.some(c => c.id === m && c.provider === 'claude')), true);
+check('Astra (самая дорогая) нигде не стоит по умолчанию', Object.values(DEFAULT_AI_MODELS).includes('gpt-6.2-astra'), false);
 check('все модели набора GPT есть в списке и помечены GPT', Object.values(GPT_AI_MODELS).every(m => AI_MODEL_CHOICES.some(c => c.id === m && c.provider === 'gpt')), true);
-check('запасной путь (умолчания) — только Claude', Object.values(DEFAULT_AI_MODELS).every(m => !isGptModel(m)), true);
+check('запасной путь — только Claude', Object.values(CLAUDE_AI_MODELS).every(m => !isGptModel(m)), true);
 check('gpt-… идёт в OpenAI, claude-… — нет', [isGptModel('gpt-6.2-sol'), isGptModel('claude-opus-5-5')], [true, false]);
 check('картинка и текст переводятся в формат OpenAI', toOpenAiMessage({ role: 'user', content: [
   { type: 'image', source: { type: 'base64', media_type: 'image/png', data: 'QUJD' } }, { type: 'text', text: 'что на фото?' },

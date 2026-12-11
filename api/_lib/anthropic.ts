@@ -8,6 +8,7 @@
 import { logAiUsage, calcCost } from './aiUsage';
 import { modelFor, areaForAgent } from './aiModels';
 import { DEFAULT_AI_MODELS } from '../../shared/aiModels';
+import { getSettings } from './settings';
 
 // Anthropic гео-блокирует РФ-IP (403 "Request not allowed"). На московском
 // сервере вызываем не напрямую, а через релей на не-РФ хосте (наш Vercel):
@@ -244,7 +245,8 @@ export async function callAnthropic(opts: AnthropicOptions): Promise<{ text: str
   if (isGptModel(model)) {
     const viaGpt = await callOpenAi(opts, model);
     if (viaGpt) return viaGpt;
-    model = DEFAULT_AI_MODELS[area] || DEFAULT_MODEL;   // запасной путь — Claude
+    // Запасной путь — Claude: выбор владельца до переключения на GPT, иначе умолчание раздела.
+    model = getSettings().aiModelsBeforeGpt?.[area] || DEFAULT_AI_MODELS[area] || DEFAULT_MODEL;
   }
 
   const apiKey = process.env.ANTHROPIC_API_KEY;

@@ -5,7 +5,7 @@ import { getOzonPerfCreds, setOzonPerfCreds, ozonPerfFetch } from '../api/ozonAd
 import { getGlobalSettings, saveGlobalSettings, defaultSettings, GlobalSettings } from '../utils/procurementLogic';
 import { fetchAppSettings, saveAppSettings, type AppSettings } from '../api/productEcon';
 import { apiGet, errText } from '../api/http';
-import { AI_AREAS, AI_MODEL_CHOICES, DEFAULT_AI_MODELS, type AiArea } from '../../shared/aiModels';
+import { AI_AREAS, AI_MODEL_CHOICES, DEFAULT_AI_MODELS, GPT_AI_MODELS, type AiArea } from '../../shared/aiModels';
 
 const WB_SCOPES: WbScope[] = ['stats', 'prices', 'analytics', 'promotion', 'supplies'];
 
@@ -435,6 +435,8 @@ function AiModelsCard() {
   const [savingArea, setSavingArea] = useState<AiArea | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [savedArea, setSavedArea] = useState<AiArea | null>(null);
+  const [bulk, setBulk] = useState<'gpt' | 'claude' | null>(null);
+  const [bulkDone, setBulkDone] = useState<string | null>(null);
 
   useEffect(() => { fetchAppSettings().then(setSt).catch(e => setError(errText(e))); }, []);
 
@@ -447,6 +449,17 @@ function AiModelsCard() {
     } catch (e) { setError(errText(e)); }
     finally { setSavingArea(null); }
   };
+  // Все разделы разом: на GPT (эксперимент 11.12.2026) или обратно на Claude по умолчанию.
+  const pickAll = async (to: 'gpt' | 'claude') => {
+    setBulk(to); setError(null); setSavedArea(null); setBulkDone(null);
+    try {
+      setSt(await saveAppSettings({ aiModels: to === 'gpt' ? GPT_AI_MODELS : DEFAULT_AI_MODELS }));
+      setBulkDone(to === 'gpt' ? 'Все разделы работают на GPT' : 'Все разделы снова на Claude');
+    } catch (e) { setError(errText(e)); }
+    finally { setBulk(null); }
+  };
+  const busy = !st || savingArea !== null || bulk !== null;
+  const option = (c: (typeof AI_MODEL_CHOICES)[number]) => <option key={c.id} value={c.id}>{c.label} — ${c.priceIn} / ${c.priceOut}</option>;
   const price = (id: string) => {
     const c = AI_MODEL_CHOICES.find(x => x.id === id);
     return c ? `${c.priceIn} / ${c.priceOut}` : '';
@@ -459,9 +472,19 @@ function AiModelsCard() {
         <span className="chip"><InfoIcon size={11} weight="bold" /> действует сразу</span>
       </div>
       <div className="muted" style={{ fontSize: 15, lineHeight: 1.6, marginBottom: 12 }}>
-        Какая модель Claude работает в каждом разделе. Дешевле — Haiku, глубже и дороже — Opus и Fable.
+        Какая модель ИИ работает в каждом разделе. Дешевле — Haiku, глубже и дороже — Opus и Fable.
         Цена — в долларах за миллион токенов: «вход / выход» (примерно 750 тысяч слов текста).
         Расход по разделам виден в «Сборщиках» → «Расход на нейросеть».
+        Модели GPT — от OpenAI. Если GPT не ответит, запрос сам уйдёт в Claude, и работа не остановится.
+      </div>
+      <div className="row gap-8" style={{ flexWrap: 'wrap', marginBottom: 14 }}>
+        <button className="btn" disabled={busy} onClick={() => void pickAll('gpt')}>
+          {bulk === 'gpt' ? 'Переключаю…' : 'Все разделы на GPT'}
+        </button>
+        <button className="btn" disabled={busy} onClick={() => void pickAll('claude')}>
+          {bulk === 'claude' ? 'Переключаю…' : 'Вернуть Claude, как было по умолчанию'}
+        </button>
+        {bulkDone && <span className="chip good">{bulkDone}</span>}
       </div>
       <div className="grid" style={{ gap: 12 }}>
         {AI_AREAS.map(a => (
@@ -475,9 +498,10 @@ function AiModelsCard() {
               <div className="muted" style={{ fontSize: 15 }}>{a.hint}</div>
             </div>
             <div>
-              <select className="input" value={current(a.key)} disabled={!st || savingArea !== null}
+              <select className="input" value={current(a.key)} disabled={busy}
                 onChange={e => void pick(a.key, e.target.value)} aria-label={`Модель: ${a.label}`}>
-                {AI_MODEL_CHOICES.map(c => <option key={c.id} value={c.id}>{c.label} — ${c.priceIn} / ${c.priceOut}</option>)}
+                <optgroup label="Claude">{AI_MODEL_CHOICES.filter(c => c.provider === 'claude').map(option)}</optgroup>
+                <optgroup label="GPT (OpenAI)">{AI_MODEL_CHOICES.filter(c => c.provider === 'gpt').map(option)}</optgroup>
               </select>
               <div className="muted" style={{ fontSize: 15, marginTop: 4 }}>
                 {AI_MODEL_CHOICES.find(c => c.id === current(a.key))?.note ?? ''}

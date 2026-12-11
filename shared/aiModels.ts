@@ -35,6 +35,8 @@ export const AI_AREAS: AiAreaInfo[] = [
 
 export type AiModelChoice = {
   id: string;
+  /** Чья модель: Claude (Anthropic) или GPT (OpenAI, эксперимент с 11.12.2026). */
+  provider: "claude" | "gpt";
   label: string;
   /** $ за 1 млн токенов: вход / выход (platform.claude.com, 10.2026). */
   priceIn: number;
@@ -43,10 +45,15 @@ export type AiModelChoice = {
 };
 
 export const AI_MODEL_CHOICES: AiModelChoice[] = [
-  { id: 'claude-haiku-5-5', label: 'Haiku 5.5', priceIn: 0.1, priceOut: 0.5, note: 'самая дешёвая и быстрая — для потока простых ответов' },
-  { id: 'claude-sonnet-5-5', label: 'Sonnet 5.5', priceIn: 2, priceOut: 10, note: 'баланс цены и качества' },
-  { id: 'claude-opus-5-5', label: 'Opus 5.5', priceIn: 4, priceOut: 20, note: 'глубокие выводы и сложный анализ' },
-  { id: 'claude-fable-5-1', label: 'Fable 5.1', priceIn: 10, priceOut: 50, note: 'самая сильная и самая дорогая — только для самого важного' },
+  { id: 'claude-haiku-5-5', provider: 'claude', label: 'Haiku 5.5', priceIn: 0.1, priceOut: 0.5, note: 'самая дешёвая и быстрая — для потока простых ответов' },
+  { id: 'claude-sonnet-5-5', provider: 'claude', label: 'Sonnet 5.5', priceIn: 2, priceOut: 10, note: 'баланс цены и качества' },
+  { id: 'claude-opus-5-5', provider: 'claude', label: 'Opus 5.5', priceIn: 4, priceOut: 20, note: 'глубокие выводы и сложный анализ' },
+  { id: 'claude-fable-5-1', provider: 'claude', label: 'Fable 5.1', priceIn: 10, priceOut: 50, note: 'самая сильная и самая дорогая — только для самого важного' },
+  // GPT (OpenAI): developers.openai.com/api/docs/pricing, 11.12.2026. Если GPT не ответит — отвечает Claude.
+  { id: 'gpt-6-luna', provider: 'gpt', label: 'GPT-6 Luna', priceIn: 0.1, priceOut: 0.5, note: 'самая дешёвая у OpenAI — по цене как Haiku' },
+  { id: 'gpt-6.1-terra', provider: 'gpt', label: 'GPT-6.1 Terra', priceIn: 1, priceOut: 5, note: 'средняя у OpenAI — вдвое дешевле Sonnet' },
+  { id: 'gpt-6.2-sol', provider: 'gpt', label: 'GPT-6.2 Sol', priceIn: 2, priceOut: 10, note: 'баланс у OpenAI — по цене как Sonnet' },
+  { id: 'gpt-6.2-astra', provider: 'gpt', label: 'GPT-6.2 Astra', priceIn: 8, priceOut: 40, note: 'самая сильная у OpenAI — вдвое дороже Opus' },
 ];
 
 /** Выбор по умолчанию — решение владельца 21.10.2026. */
@@ -60,6 +67,22 @@ export const DEFAULT_AI_MODELS: Record<AiArea, string> = {
   ads: 'claude-opus-5-5',
   competitors: 'claude-opus-5-5',
   other: 'claude-opus-5-5',
+};
+
+/**
+ * «Все разделы на GPT» (решение владельца 11.12.2026): поток ответов покупателям —
+ * самая дешёвая GPT, анализ цифр (где был Opus) — GPT-6.2 Sol, вдвое дешевле Opus.
+ */
+export const GPT_AI_MODELS: Record<AiArea, string> = {
+  reviews: 'gpt-6-luna',
+  chats: 'gpt-6-luna',
+  knowledge: 'gpt-6-luna',
+  dashboard: 'gpt-6.2-sol',
+  prices: 'gpt-6.2-sol',
+  assistant: 'gpt-6.2-sol',
+  ads: 'gpt-6.2-sol',
+  competitors: 'gpt-6.2-sol',
+  other: 'gpt-6.2-sol',
 };
 
 /** Оставить только известные разделы и модели — мусор из запроса в настройки не попадёт. */

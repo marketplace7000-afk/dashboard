@@ -15,6 +15,11 @@ const PRICES: Record<string, { in: number; out: number; cacheRead: number }> = {
   'claude-haiku-4-5':  { in: 1, out: 5,  cacheRead: 0.1 },
   'claude-opus-5-5':   { in: 4, out: 20, cacheRead: 0.2 },
   'claude-fable-5-1':  { in: 10, out: 50, cacheRead: 0.25 },
+  // GPT (OpenAI, 11.12.2026)
+  'gpt-6-luna':        { in: 0.1, out: 0.5, cacheRead: 0.01 },
+  'gpt-6.1-terra':     { in: 1, out: 5, cacheRead: 0.05 },
+  'gpt-6.2-sol':       { in: 2, out: 10, cacheRead: 0.1 },
+  'gpt-6.2-astra':     { in: 8, out: 40, cacheRead: 0.4 },
 };
 const FALLBACK = { in: 10, out: 50, cacheRead: 1 };
 
@@ -49,12 +54,15 @@ export async function askClaude(purpose: string, opts: {
     max_tokens: opts.max_tokens, temperature: opts.temperature ?? 0.3, agent: `reviews:${purpose}`,
   });
   const usage = raw?.usage || {};
-  const cost = costOf(opts.model, usage);
+  // GPT мог не ответить — тогда ответил Claude: считаем по модели, которая реально ответила.
+  const used = String(raw?.model || opts.model);
+  const priced = Object.keys(PRICES).filter(k => used.startsWith(k)).sort((a, b) => b.length - a.length)[0];
+  const cost = costOf(priced || opts.model, usage);
   // У моделей 5.x часть лимита может уйти на размышления — тогда текст обрезается.
   if (raw?.stop_reason === 'max_tokens') {
     rlog('warn', `Claude упёрся в лимит токенов (${purpose})`, { model: opts.model, max_tokens: opts.max_tokens, out: usage.output_tokens });
   }
-  addUsage(purpose, opts.model, {
+  addUsage(purpose, used, {
     in: usage.input_tokens ?? 0, out: usage.output_tokens ?? 0,
     cacheRead: usage.cache_read_input_tokens ?? 0, cacheWrite: usage.cache_creation_input_tokens ?? 0,
   }, cost);

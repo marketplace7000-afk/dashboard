@@ -9,7 +9,8 @@ process.env.SETTINGS_FILE = join(mkdtempSync(join(tmpdir(), 'av-ai-')), 'setting
 
 const { areaForAgent, modelFor } = await import('../api/_lib/aiModels');
 const { setSettings, getSettings } = await import('../api/_lib/settings');
-const { cleanAiModels, AI_MODEL_CHOICES, DEFAULT_AI_MODELS } = await import('../shared/aiModels');
+const { cleanAiModels, AI_MODEL_CHOICES, DEFAULT_AI_MODELS, GPT_AI_MODELS } = await import('../shared/aiModels');
+const { isGptModel, toOpenAiMessage } = await import('../api/_lib/anthropic');
 const { calcCost } = await import('../api/_lib/aiUsage');
 const { costOf } = await import('../api/_lib/reviews/claude');
 
@@ -48,6 +49,19 @@ for (const c of AI_MODEL_CHOICES) {
   check(`${c.label}: учёт отзывов`, Math.round(costOf(c.id, u) * 100) / 100, c.priceIn + c.priceOut);
 }
 check('у каждого раздела есть умолчание из списка', Object.values(DEFAULT_AI_MODELS).every(m => AI_MODEL_CHOICES.some(c => c.id === m)), true);
+
+console.log('GPT (эксперимент 11.12.2026)');
+setSettings({ aiModels: GPT_AI_MODELS });
+check('«Все разделы на GPT» сохраняется целиком', getSettings().aiModels, GPT_AI_MODELS);
+check('отзывы на самой дешёвой GPT', modelFor('reviews'), 'gpt-6-luna');
+check('все модели набора GPT есть в списке и помечены GPT', Object.values(GPT_AI_MODELS).every(m => AI_MODEL_CHOICES.some(c => c.id === m && c.provider === 'gpt')), true);
+check('запасной путь (умолчания) — только Claude', Object.values(DEFAULT_AI_MODELS).every(m => !isGptModel(m)), true);
+check('gpt-… идёт в OpenAI, claude-… — нет', [isGptModel('gpt-6.2-sol'), isGptModel('claude-opus-5-5')], [true, false]);
+check('картинка и текст переводятся в формат OpenAI', toOpenAiMessage({ role: 'user', content: [
+  { type: 'image', source: { type: 'base64', media_type: 'image/png', data: 'QUJD' } }, { type: 'text', text: 'что на фото?' },
+] }), { role: 'user', content: [{ type: 'input_image', image_url: 'data:image/png;base64,QUJD' }, { type: 'input_text', text: 'что на фото?' }] });
+check('ответ ассистента — строкой', toOpenAiMessage({ role: 'assistant', content: [{ type: 'text', text: 'ок' }] }), { role: 'assistant', content: 'ок' });
+check('чтение кэша GPT — по цене OpenAI', calcCost('gpt-6.2-sol', { cache_read_input_tokens: 1_000_000 }).costUsd, 0.1);
 
 if (failed) { console.error(`\n✗ провалено: ${failed}`); process.exit(1); }
 console.log('\n✓ модели ИИ в порядке');

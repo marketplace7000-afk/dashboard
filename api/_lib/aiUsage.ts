@@ -26,7 +26,7 @@ import { noteSwallowed } from './log';
  * Что было не так раньше: у opus-4-6 и opus-4-7 стояло 15/75 — это цены Opus 4.1
  * и старше. Реальные с Opus 4.5 это 5/25, то есть расход по Opus завышался втрое.
  */
-const MODEL_PRICING: Record<string, { in: number; out: number }> = {
+const MODEL_PRICING: Record<string, { in: number; out: number; cacheIn?: number }> = {
   'claude-fable-5-1':   { in: 10, out: 50 },
   'claude-fable-5':     { in: 10, out: 50 },
   'claude-opus-5':      { in: 5,  out: 25 },
@@ -41,6 +41,11 @@ const MODEL_PRICING: Record<string, { in: number; out: number }> = {
   'claude-sonnet-4-5':  { in: 3,  out: 15 },
   'claude-haiku-5-5':   { in: 0.1, out: 0.5 },   // до 100K токенов во входе (дальше 0,5/2,5 — у нас таких нет)
   'claude-haiku-4-5':   { in: 1,  out: 5  },
+  // GPT (OpenAI, 11.12.2026). Записи в кэш у OpenAI нет, чтение — своя цена (cacheIn).
+  'gpt-6-luna':         { in: 0.1, out: 0.5, cacheIn: 0.01 },
+  'gpt-6.1-terra':      { in: 1,  out: 5,  cacheIn: 0.05 },
+  'gpt-6.2-sol':        { in: 2,  out: 10, cacheIn: 0.1 },
+  'gpt-6.2-astra':      { in: 8,  out: 40, cacheIn: 0.4 },
 };
 /** Множители к входной цене: запись в кэш на 5 минут и чтение из кэша. */
 const CACHE_WRITE_MULT = 1.25;
@@ -148,7 +153,7 @@ export function calcCost(model: string, usage: {
   const costUsd =
     (usage.input_tokens ?? 0)                * p.in                          / m +
     (usage.output_tokens ?? 0)               * p.out                         / m +
-    (usage.cache_read_input_tokens ?? 0)     * p.in * CACHE_READ_MULT        / m +
+    (usage.cache_read_input_tokens ?? 0)     * (p.cacheIn ?? p.in * CACHE_READ_MULT) / m +
     (usage.cache_creation_input_tokens ?? 0) * p.in * CACHE_WRITE_MULT       / m;
   return { costUsd, costRub: costUsd * getUsdRate().rub };
 }

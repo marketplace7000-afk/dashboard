@@ -7,6 +7,7 @@
 
 import { logAiUsage, calcCost } from './aiUsage';
 import { modelFor, areaForAgent } from './aiModels';
+import { DEFAULT_AI_MODELS } from '../../shared/aiModels';
 
 // Anthropic гео-блокирует РФ-IP (403 "Request not allowed"). На московском
 // сервере вызываем не напрямую, а через релей на не-РФ хосте (наш Vercel):
@@ -108,12 +109,146 @@ export class AnthropicError extends Error {
   }
 }
 
+// ─── GPT (OpenAI) — эксперимент 11.12.2026 ─────────────────────────────────
+// Модель с именем gpt-… идёт не в Anthropic, а в OpenAI Responses API через мост
+// на Vercel (OpenAI, как и Anthropic, не обслуживает РФ-адреса):
+//   OPENAI_PROXY_URL    = https://avtovibe-support.vercel.app/api/openai
+//   OPENAI_RELAY_SECRET = секрет моста (RELAY_SECRET бота поддержки)
+// Ключ OpenAI лежит только в Vercel. Если GPT не ответил (ключа ещё нет, кончились
+// деньги, сбой) — тот же запрос уходит в Claude модели раздела по умолчанию,
+// чтобы черновики и советы не останавливались. В учёт пишется модель, которая
+// реально ответила.
+
+export const isGptModel = (m: string | undefined) => /^gpt-/i.test(String(m || ''));
+const OPENAI_PROXY_URL = (process.env.OPENAI_PROXY_URL || '').trim();
+const OPENAI_RELAY_SECRET = (process.env.OPENAI_RELAY_SECRET || '').trim();
+let openAiWarnedAt = 0;
+/** После отказа GPT (нет ключа, нет денег, мост лёг) 10 минут сразу идём в Claude, не тратя время на заведомо неудачный запрос. */
+let gptDownUntil = 0;
+const GPT_PAUSE_MS = 10 * 60_000;
+
+function blocksText(c: string | ContentBlock[] | undefined): string {
+  if (!c) return '';
+  if (typeof c === 'string') return c;
+  return c.map((b: any) => (b?.type === 'text' ? b.text : '')).filter(Boolean).join('\n\n');
+}
+
+/** Сообщение в формате Anthropic → элемент input OpenAI Responses. */
+export function toOpenAiMessage(m: Message): any {
+  if (m.role === 'assistant') return { role: 'assistant', content: blocksText(m.content) };
+  if (typeof m.content === 'string') return { role: 'user', content: m.content };
+  const parts = m.content.map((b: any) => {
+    if (b?.type === 'text') return { type: 'input_text', text: b.text };
+    if (b?.type === 'image') {
+      const url = b.source?.type === 'url' ? b.source.url : `data:${b.source?.media_type};base64,${b.source?.data}`;
+      return { type: 'input_image', image_url: url };
+    }
+    if (b?.type === 'document' && b.source?.type === 'base64') {
+      return { type: 'input_file', filename: 'file.pdf', file_data: `data:${b.source.media_type};base64,${b.source.data}` };
+    }
+    return null;
+  }).filter(Boolean);
+  return { role: 'user', content: parts };
+}
+
+/**
+ * Запрос в GPT. Ответ приводится к виду Anthropic (content[].text, usage.input_tokens
+ * без кэша + cache_read_input_tokens, stop_reason), чтобы остальной код не знал разницы.
+ * null — GPT недоступен, надо идти в Claude.
+ */
+async function callOpenAi(opts: AnthropicOptions, model: string): Promise<{ text: string; raw: any } | null> {
+  if (!OPENAI_PROXY_URL || !OPENAI_RELAY_SECRET) {
+    if (Date.now() - openAiWarnedAt > 3600_000) {
+      openAiWarnedAt = Date.now();
+      console.warn('[openai] мост не настроен (OPENAI_PROXY_URL / OPENAI_RELAY_SECRET) — отвечает Claude');
+    }
+    return null;
+  }
+  if (Date.now() < gptDownUntil) return null;
+  const system = blocksText(opts.system as any);
+  const body: any = {
+    model,
+    ...(system ? { instructions: system } : {}),
+    input: opts.messages.map(toOpenAiMessage),
+    // Размышления GPT тоже тратят этот лимит — даём тот же запас, что поколению 5 Claude.
+    max_output_tokens: Math.max(opts.max_tokens ?? 1024, GEN5_MIN_MAX_TOKENS),
+    ...(opts.effort ? { reasoning: { effort: opts.effort } } : {}),
+    store: false,
+  };
+  const headers = { 'content-type': 'application/json', 'x-relay-secret': OPENAI_RELAY_SECRET };
+  let r: Response;
+  let text: string;
+  try {
+    r = await fetchRelay(OPENAI_PROXY_URL, { method: 'POST', headers, body: JSON.stringify(body) });
+    text = await r.text();
+    if (r.status === 400 && body.reasoning && /reasoning|effort/i.test(text)) {
+      delete body.reasoning;
+      r = await fetchRelay(OPENAI_PROXY_URL, { method: 'POST', headers, body: JSON.stringify(body) });
+      text = await r.text();
+    }
+  } catch (e) {
+    console.warn(`[openai] мост недоступен (${model}), отвечает Claude: ${(e as Error)?.message ?? e}`);
+    gptDownUntil = Date.now() + GPT_PAUSE_MS;
+    return null;
+  }
+  if (!r.ok) {
+    console.warn(`[openai] ${r.status} (${model}), отвечает Claude: ${text.slice(0, 300)}`);
+    // 400 — не принят именно этот запрос; остальное (ключ, деньги, лимит, сбой) — пауза на всех.
+    if (r.status !== 400) gptDownUntil = Date.now() + GPT_PAUSE_MS;
+    logAiUsage({
+      agent: opts.agent || 'unknown', model,
+      inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheCreateTokens: 0,
+      costUsd: 0, costRub: 0, errorStatus: r.status,
+    });
+    return null;
+  }
+  let json: any;
+  try { json = JSON.parse(text); } catch { console.warn(`[openai] не JSON (${model}), отвечает Claude`); return null; }
+
+  const out = (Array.isArray(json?.output) ? json.output : [])
+    .filter((o: any) => o?.type === 'message')
+    .flatMap((o: any) => (Array.isArray(o.content) ? o.content : []))
+    .filter((c: any) => c?.type === 'output_text')
+    .map((c: any) => String(c.text ?? ''))
+    .join('\n')
+    .trim();
+  const u = json?.usage || {};
+  const cached = u.input_tokens_details?.cached_tokens ?? 0;
+  const usage = {
+    input_tokens: Math.max(0, (u.input_tokens ?? 0) - cached),
+    output_tokens: u.output_tokens ?? 0,
+    cache_read_input_tokens: cached,
+    cache_creation_input_tokens: 0,
+  };
+  const stop_reason = json?.status === 'incomplete'
+    ? (json?.incomplete_details?.reason === 'max_output_tokens' ? 'max_tokens' : 'incomplete')
+    : 'end_turn';
+  if (!out && stop_reason !== 'max_tokens') {
+    console.warn(`[openai] пустой ответ (${model}, ${json?.status}), отвечает Claude`);
+    return null;
+  }
+  const { costUsd, costRub } = calcCost(model, usage);
+  logAiUsage({
+    agent: opts.agent || 'unknown', model,
+    inputTokens: usage.input_tokens, outputTokens: usage.output_tokens,
+    cacheReadTokens: cached, cacheCreateTokens: 0,
+    costUsd, costRub,
+  });
+  return { text: out, raw: { ...json, model, content: [{ type: 'text', text: out }], usage, stop_reason } };
+}
+
 export async function callAnthropic(opts: AnthropicOptions): Promise<{ text: string; raw: any }> {
+  // Модель раздела по выбору владельца; явная модель в вызове — только у служебных случаев.
+  const area = areaForAgent(opts.agent);
+  let model = opts.model || modelFor(area) || DEFAULT_MODEL;
+  if (isGptModel(model)) {
+    const viaGpt = await callOpenAi(opts, model);
+    if (viaGpt) return viaGpt;
+    model = DEFAULT_AI_MODELS[area] || DEFAULT_MODEL;   // запасной путь — Claude
+  }
+
   const apiKey = process.env.ANTHROPIC_API_KEY;
   if (!apiKey) throw new AnthropicError(503, 'ANTHROPIC_API_KEY not configured');
-
-  // Модель раздела по выбору владельца; явная модель в вызове — только у служебных случаев.
-  const model = opts.model || modelFor(areaForAgent(opts.agent)) || DEFAULT_MODEL;
   const body = {
     model,
     max_tokens: supportsEffort(model) ? Math.max(opts.max_tokens ?? 1024, GEN5_MIN_MAX_TOKENS) : (opts.max_tokens ?? 1024),

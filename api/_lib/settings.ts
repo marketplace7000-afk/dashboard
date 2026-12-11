@@ -31,6 +31,8 @@ export type AppSettings = {
   ozonFulfilment: Fulfilment;
   /** Модель Claude по разделам («Настройки» → «Модели ИИ»); пусто — умолчания из shared/aiModels.ts. */
   aiModels?: Partial<Record<AiArea, string>>;
+  /** Выбор Claude до кнопки «Все разделы на GPT» (11.12.2026) — его возвращает «Вернуть Claude». */
+  aiModelsBeforeGpt?: Partial<Record<AiArea, string>>;
   updatedAt: number;
 };
 
@@ -62,6 +64,7 @@ export function getSettings(): AppSettings {
 export function setSettings(patch: Partial<AppSettings>): AppSettings {
   // Модели — только из списка: незнакомое имя дало бы 404 на каждом вызове Claude.
   if (patch.aiModels !== undefined) patch = { ...patch, aiModels: { ...getSettings().aiModels, ...cleanAiModels(patch.aiModels) } };
+  if (patch.aiModelsBeforeGpt !== undefined) patch = { ...patch, aiModelsBeforeGpt: cleanAiModels(patch.aiModelsBeforeGpt) };
   const next: AppSettings = { ...getSettings(), ...patch, updatedAt: Date.now() };
   cache = next;
   try {

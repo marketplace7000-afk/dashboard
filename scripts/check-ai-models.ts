@@ -51,6 +51,8 @@ for (const c of AI_MODEL_CHOICES) {
 check('у каждого раздела есть умолчание из списка', Object.values(DEFAULT_AI_MODELS).every(m => AI_MODEL_CHOICES.some(c => c.id === m)), true);
 
 console.log('GPT (эксперимент 11.12.2026)');
+setSettings({ aiModels: GPT_AI_MODELS, aiModelsBeforeGpt: { reviews: 'claude-sonnet-5-5', junk: 1 } as any });
+check('прежний выбор Claude запоминается, мусор отбрасывается', getSettings().aiModelsBeforeGpt, { reviews: 'claude-sonnet-5-5' });
 setSettings({ aiModels: GPT_AI_MODELS });
 check('«Все разделы на GPT» сохраняется целиком', getSettings().aiModels, GPT_AI_MODELS);
 check('отзывы на самой дешёвой GPT', modelFor('reviews'), 'gpt-6-luna');

@@ -5,7 +5,7 @@ import { getOzonPerfCreds, setOzonPerfCreds, ozonPerfFetch } from '../api/ozonAd
 import { getGlobalSettings, saveGlobalSettings, defaultSettings, GlobalSettings } from '../utils/procurementLogic';
 import { fetchAppSettings, saveAppSettings, type AppSettings } from '../api/productEcon';
 import { apiGet, errText } from '../api/http';
-import { AI_AREAS, AI_MODEL_CHOICES, DEFAULT_AI_MODELS, GPT_AI_MODELS, type AiArea } from '../../shared/aiModels';
+import { AI_AREAS, AI_MODEL_CHOICES, DEFAULT_AI_MODELS, GPT_AI_MODELS, isGptId, type AiArea } from '../../shared/aiModels';
 
 const WB_SCOPES: WbScope[] = ['stats', 'prices', 'analytics', 'promotion', 'supplies'];
 
@@ -449,11 +449,15 @@ function AiModelsCard() {
     } catch (e) { setError(errText(e)); }
     finally { setSavingArea(null); }
   };
-  // Все разделы разом: на GPT (эксперимент 11.12.2026) или обратно на Claude по умолчанию.
+  // Все разделы разом: на GPT (эксперимент 11.12.2026) или обратно на Claude — на тот выбор,
+  // что был до GPT (его запоминаем при переключении), иначе на умолчания.
   const pickAll = async (to: 'gpt' | 'claude') => {
     setBulk(to); setError(null); setSavedArea(null); setBulkDone(null);
+    const wasClaude = !Object.values(st?.aiModels ?? {}).some(isGptId);
     try {
-      setSt(await saveAppSettings({ aiModels: to === 'gpt' ? GPT_AI_MODELS : DEFAULT_AI_MODELS }));
+      setSt(await saveAppSettings(to === 'gpt'
+        ? { aiModels: GPT_AI_MODELS, ...(wasClaude ? { aiModelsBeforeGpt: st?.aiModels ?? {} } : {}) }
+        : { aiModels: { ...DEFAULT_AI_MODELS, ...(st?.aiModelsBeforeGpt ?? {}) } }));
       setBulkDone(to === 'gpt' ? 'Все разделы работают на GPT' : 'Все разделы снова на Claude');
     } catch (e) { setError(errText(e)); }
     finally { setBulk(null); }
@@ -482,7 +486,7 @@ function AiModelsCard() {
           {bulk === 'gpt' ? 'Переключаю…' : 'Все разделы на GPT'}
         </button>
         <button className="btn" disabled={busy} onClick={() => void pickAll('claude')}>
-          {bulk === 'claude' ? 'Переключаю…' : 'Вернуть Claude, как было по умолчанию'}
+          {bulk === 'claude' ? 'Переключаю…' : 'Вернуть Claude, как было до GPT'}
         </button>
         {bulkDone && <span className="chip good">{bulkDone}</span>}
       </div>

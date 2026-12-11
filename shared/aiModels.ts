@@ -69,6 +69,9 @@ export const DEFAULT_AI_MODELS: Record<AiArea, string> = {
   other: 'claude-opus-5-5',
 };
 
+/** Модель OpenAI (gpt-…)? Такие вызовы идут через мост OpenAI. */
+export const isGptId = (id: string | undefined) => /^gpt-/i.test(String(id || ''));
+
 /**
  * «Все разделы на GPT» (решение владельца 11.12.2026): поток ответов покупателям —
  * самая дешёвая GPT, анализ цифр (где был Opus) — GPT-6.2 Sol, вдвое дешевле Opus.

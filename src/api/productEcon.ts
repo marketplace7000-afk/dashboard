@@ -41,6 +41,8 @@ export type AppSettings = {
   ozonFulfilment: Fulfilment;
   /** Модели Claude по разделам; сохраняются частично — только переданные разделы. */
   aiModels?: Partial<Record<AiArea, string>>;
+  /** Выбор Claude до кнопки «Все разделы на GPT» — его возвращает «Вернуть Claude». */
+  aiModelsBeforeGpt?: Partial<Record<AiArea, string>>;
   updatedAt: number;
 };
 

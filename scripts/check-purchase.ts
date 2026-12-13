@@ -4,7 +4,7 @@
  * Запуск: npx tsx scripts/check-purchase.ts
  */
 import {
-  DEFAULT_SETTINGS, calcRow, cleanName, daysUntilOut, matchCalendarPurchase, mergePlanStatuses, moneyCheck, parseTracker, purchaseKey, resolveSkip, roundToBox, seasonFromHistory, seasonRelative, usefulStock,
+  DEFAULT_SETTINGS, calcRow, daysUntilOut, matchCalendarPurchase, mergePlanStatuses, moneyCheck, parseTracker, purchaseKey, resolveSkip, roundToBox, seasonFromHistory, seasonRelative, usefulStock,
   type PurchaseInput,
 } from '../shared/purchase';
 import { addMonths, calcSeason, mainQueries, seasonIndex, winterDrop } from '../shared/season';
@@ -23,8 +23,6 @@ const inp = (p: Partial<PurchaseInput>): PurchaseInput => ({
 });
 
 check('дубль карточки — тот же товар', purchaseKey('cp-carlinkit-mini-dubl'), 'CP-CARLINKIT-MINI');
-check('название без DUBL', cleanName('Активатор Carllinkit CC\\AP CCPA DUBL'), 'Активатор Carllinkit CC\\AP CCPA');
-check('название: DUBL в середине', cleanName('Адаптер X-DUBL 2'), 'Адаптер X 2');
 check('коробка: 101 → 150 при коробке 50', roundToBox(101, 50), 150);
 check('без коробки — до целого', roundToBox(10.2, 0), 11);
 

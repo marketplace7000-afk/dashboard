@@ -120,8 +120,6 @@ const DAY = 86_400_000;
 export const addDays = (d: string, n: number) => new Date(Date.parse(d + 'T00:00:00Z') + n * DAY).toISOString().slice(0, 10);
 export const daysBetween = (a: string, b: string) => Math.round((Date.parse(b + 'T00:00:00Z') - Date.parse(a + 'T00:00:00Z')) / DAY);
 export const purchaseKey = (article: string) => String(article ?? '').trim().toUpperCase().replace(/-DUBL$/, '');
-/** Название без хвоста «DUBL» дубля карточки: в «Закупках» это один товар. */
-export const cleanName = (name: string) => String(name ?? '').replace(/[\s/_-]*DUBL\b/gi, '').replace(/\s{2,}/g, ' ').trim();
 
 /**
  * Архив «Закупок» (решение владельца 20.11): главный источник — «План». «Вывод» или архив в «Плане» →

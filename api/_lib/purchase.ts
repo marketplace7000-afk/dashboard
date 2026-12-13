@@ -22,7 +22,7 @@ import { planForPurchase } from './plan';
 import { fetchWithRetry } from './fetchRetry';
 import { cacheGet, cacheSet, isFresh } from './cache';
 import {
-  DEFAULT_SETTINGS, calcRow, cleanName, matchCalendarPurchase, median, moneyCheck, parseTracker, planSaysSkip, purchaseKey, resolveSkip, serialToDate, totals,
+  DEFAULT_SETTINGS, calcRow, matchCalendarPurchase, median, moneyCheck, parseTracker, planSaysSkip, purchaseKey, resolveSkip, serialToDate, totals,
   type MoneyCheck,
   type PurchaseInput, type PurchaseRow, type PurchaseSettings, type PurchaseTotals, type TransitLot,
 } from '../../shared/purchase';
@@ -417,7 +417,7 @@ async function build(): Promise<PurchaseResponse> {
     const inf = info.get(key);
     const leads = tracker.leads.get(key) ?? [];
     const x: PurchaseInput = {
-      key, name: cleanName(inf?.name || names.get(key) || key), articles: [...st.articles].sort(),
+      key, name: inf?.name || names.get(key) || key, articles: [...st.articles].sort(),
       rate: { wb: rateOf(s?.wb), ozon: rateOf(s?.ozon) },
       sold7: (s?.wb.s7 ?? 0) + (s?.ozon.s7 ?? 0), sold30, inStockDays,
       stockFf: st.ff + moving, stockFbo: fboQ, fbo: fb, transit: chinaQty,

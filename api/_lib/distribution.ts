@@ -29,7 +29,7 @@ import { getStockSheet } from './stockSheet';
 import { readProductInfo } from './purchase';
 import { purchaseKey } from '../../shared/purchase';
 import { buildOzon, buildWb, type FboBundle } from '../../src/utils/fboModel';
-import { gate, note } from './gateway';
+import { gate, note, GatewayBusy } from './gateway';
 import { callAnthropic } from './anthropic';
 import {
   DEFAULT_DIST_SETTINGS, DIST_SETTING_LIMITS, REQ_OPEN, WH_NAMES, cleanLines, distribute, proposalTitle,
@@ -286,17 +286,21 @@ export async function createRequest(b: any, who: string): Promise<ReqView | stri
   // Одна открытая заявка на направление — защита от двойного нажатия.
   const dup = ddb().prepare(`SELECT id FROM dist_req WHERE kind = ? AND src = ? AND dst = ? AND status IN (${REQ_OPEN.map(() => '?').join(',')})`).get(p.kind, p.from, p.to, ...REQ_OPEN) as any;
   if (dup) return `по этому направлению уже есть открытая заявка №${dup.id}`;
+  // Лимит Ozon — 500 черновиков в сутки, заявка в поиске слота пересоздаёт черновик ~48 раз в сутки (диспетчер API 13.12).
+  if (p.kind === 'ozon-fbo' && mode === 'slot') {
+    const n = (ddb().prepare("SELECT COUNT(*) AS n FROM dist_req WHERE mp = 'ozon' AND mode = 'slot' AND status IN ('queued', 'creating', 'hunting')").get() as any).n;
+    if (n >= OZ_MAX_HUNTING) return `уже ${n} заявок Ozon ищут слот — больше ${OZ_MAX_HUNTING} одновременно нельзя (лимит Ozon на черновики). Дождитесь или отмените одну.`;
+  }
   if (p.kind === 'ozon-fbo' && !kv('ozon.dropoff')) return 'не выбрана точка отгрузки Ozon — выберите её в настройках вкладки';
   const status: ReqStatus = p.kind === 'move' ? 'sent' : 'queued';
   const r = ddb().prepare(`INSERT INTO dist_req (kind, mp, src, dst, macro, lines, mode, params, status, note, created_by, created_at, updated_at)
     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(
     p.kind, p.mp, p.from, p.to, p.macro, JSON.stringify(lines), mode, JSON.stringify(params), status,
-    p.kind === 'move' ? 'передайте складу: собрать и отправить' : p.mp === 'wb' ? 'ждёт агента на Mac' : 'сервер создаст в течение 5 минут',
+    p.kind === 'move' ? 'передайте складу: собрать и отправить' : p.mp === 'wb' ? 'ждёт агента на Mac' : 'сервер начнёт в течение 5 минут',
     who, now(), now(),
   );
   const id = Number(r.lastInsertRowid);
   event(id, 'info', `${who} создал(а) заявку: ${proposalTitle(p)}, ${lines.reduce((s, l) => s + l.qty, 0)} шт, ${mode === 'slot' ? 'сразу искать слот' : 'без слота'}`);
-  if (p.kind === 'ozon-fbo') void ozonTick().catch(e => console.warn('[dist] Ozon:', (e as Error).message));
   return view(getReq(id));
 }
 
@@ -329,8 +333,22 @@ function commandRequest(id: number, cmd: string, who: string): ReqView | string 
 //   /v2/draft/supply/create (2/мин, 50/ч) → /v2/draft/supply/create/status → order_id.
 const OZ = 'https://api-seller.ozon.ru/';
 class OzBusy extends Error {}
+const OZ_MAX_HUNTING = 5;
+const sleep = (ms: number) => new Promise(r => setTimeout(r, ms));
+/** Окна чужих запусков (диспетчер API 13.12): Baloo каждые 5 мин в :x3:04–:x4:04 и :x8:04–:x9:04, сверка Baloo :16–:18 чётного часа МСК. */
+async function avoidBusyMinutes(): Promise<void> {
+  for (;;) {
+    const d = new Date(Date.now() + 3 * 3600_000);
+    const m = d.getUTCMinutes(), s = d.getUTCSeconds(), m5 = m % 5;
+    const baloo = (m5 === 3 && s >= 4) || (m5 === 4 && s < 4);
+    const sverka = d.getUTCHours() % 2 === 0 && m >= 16 && m < 18;
+    if (!baloo && !sverka) return;
+    await sleep(15_000);
+  }
+}
 async function oz(path: string, body: unknown): Promise<any> {
   const url = OZ + path;
+  await avoidBusyMinutes();
   await gate(url, 0, 60_000);
   const r = await fetch(url, {
     method: 'POST', body: JSON.stringify(body), signal: AbortSignal.timeout(60_000),
@@ -342,7 +360,6 @@ async function oz(path: string, body: unknown): Promise<any> {
   if (!r.ok) throw new Error(`${path} → ${r.status} ${t.slice(0, 300)}`);
   try { return JSON.parse(t); } catch { throw new Error(`${path} → не JSON`); }
 }
-const sleep = (ms: number) => new Promise(r => setTimeout(r, ms));
 const mskDay = (plus = 0) => new Date(Date.now() + 3 * 3600_000 + plus * 864e5).toISOString().slice(0, 10);
 
 async function ozSkus(arts: string[]): Promise<Map<string, number>> {
@@ -450,7 +467,7 @@ export async function ozonTick(): Promise<void> {
     for (const r of open) {
       try { await ozStep(r); }
       catch (e) {
-        const busy = e instanceof OzBusy;
+        const busy = e instanceof OzBusy || e instanceof GatewayBusy;
         const msg = (e as Error).message;
         setReq(r.id, { note: busy ? 'Ozon просит подождать — продолжу позже' : `сбой: ${msg.slice(0, 200)}`, next_at: now() + (busy ? 10 : 5) * 60_000 });
         event(r.id, busy ? 'warn' : 'error', msg);

@@ -92,6 +92,17 @@ export async function handleAgentApi(req: VercelRequest, res: VercelResponse, re
     return;
   }
 
+  // Имена покупателей из списка чатов кабинета Ozon (сценарий ozon_reviews, шаг 4) → «Чаты с покупателями».
+  // 13.12.2026: блок был случайно удалён коммитом f2c5e7d (21.11) — с тех пор имена не сохранялись. Не удалять:
+  // наличие проверяет scripts/check-chat-docs.ts.
+  if (what === 'ozon-chat-names') {
+    const { saveOzonBuyerNames } = await import('./reviews/chatStore');
+    const r = saveOzonBuyerNames(Array.isArray(b?.names) ? b.names : []);
+    if (r.saved) console.warn(`[chats] имена покупателей Ozon от агента: получено ${r.received}, сохранено ${r.saved}, чатов обновлено ${r.threads}`);
+    res.status(200).json({ ok: true, ...r });
+    return;
+  }
+
   // Отзывы Ozon из кабинета (сценарий ozon_reviews) → раздел «Отзывы и вопросы».
   if (what === 'reviews-ingest') {
     const { ingestOzonReviews } = await import('./reviews/collect');
@@ -173,6 +184,11 @@ export async function handleAgentApi(req: VercelRequest, res: VercelResponse, re
           task.params = { ...task.params, visibility: await visibilityPlan() };
         } catch (e) { console.warn('[cards] план видимости не собран:', (e as Error)?.message); }
       }
+    }
+    // Имена покупателей из чатов: пока имён мало — проход листает список глубже.
+    if (task.type === 'ozon_reviews') {
+      const { ozonNamedCount } = await import('./reviews/chatStore');
+      task.params = { ...task.params, chat_names_scrolls: ozonNamedCount() < 300 ? 80 : 12 };
     }
     // Сезонность: что осталось собрать в текущем цикле (месяцы Ozon × запросы, запросы Вордстата).
     // План считается при постановке задания (пересчёт «Закупок» дольше, чем агент ждёт ответа); здесь — только запасной путь.

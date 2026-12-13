@@ -3,6 +3,7 @@
  * Пути — как реально лежат на Яндекс.Диске владельца.
  * Запуск: npm run check
  */
+import { readFileSync } from 'node:fs';
 import { categoryOf, isSendable, isEnglish, friendlyName, hasPdfTwin, CHAT_EXT } from '../api/_lib/reviews/chatDocs';
 import { buildMime, maskEmail, EMAIL_RE } from '../api/_lib/mailer';
 import { cleanBuyerName, isUnread } from '../api/_lib/reviews/chatStore';
@@ -77,6 +78,11 @@ check('обычное имя', cleanBuyerName('  Дмитрий   П. '), 'Дм�
 check('пустое и «Покупатель» — нет имени', [cleanBuyerName(''), cleanBuyerName(null), cleanBuyerName('Покупатель')], [null, null, null]);
 check('без угловых скобок и переносов', cleanBuyerName('<b>Ира</b>\nК.'), 'b Ира /b К.');
 check('длинное — обрезано до 60', (cleanBuyerName('А'.repeat(100)) || '').length, 60);
+// 21.11 чужой коммит удалил приёмник имён на сайте — агент 3 недели слал имена в пустоту. Сторожим связку.
+const handlers = readFileSync(new URL('../api/_lib/agentHandlers.ts', import.meta.url), 'utf8');
+const hostApi = readFileSync(new URL('../agent-host/src/api.ts', import.meta.url), 'utf8');
+check('агент шлёт имена на /api/agent/ozon-chat-names', hostApi.includes('/api/agent/ozon-chat-names'), true);
+check('сайт принимает ozon-chat-names и сохраняет имена', handlers.includes("what === 'ozon-chat-names'") && handlers.includes('saveOzonBuyerNames'), true);
 
 if (failed) { console.log(`\n✗ Документы в чатах: ${failed} ошибок`); process.exit(1); }
 console.log('\n✓ Документы в чатах: всё верно');

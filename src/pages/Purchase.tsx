@@ -212,7 +212,7 @@ function PurchaseBuy() {
       <LotsCard lots={data.lots} />
 
       <div className="muted pur-foot">
-        Продажи — факт за 7 и 30 дней (WB и Ozon; WB Global не считаем — с января уходим с площадки), дни без остатка не считаются. FBS годится любой площадке,
+        Продажи — факт за 7 и 30 дней (WB и Ozon; WB Global закрыт и не считается), дни без остатка не считаются. FBS годится любой площадке,
         FBO продаётся только на своей. Партии должно хватать на {data.settings.coverDays} дн. после прихода + {data.settings.safetyDays} дн. запаса.
         Срок «оплата → ФФ» — по трекеру закупщика ({data.leadSamples} доставок), у товара свой, если доставок ≥ 2.
         Посчитано {new Date(data.builtAt).toLocaleString('ru-RU', { timeZone: 'Europe/Moscow', day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' })}.

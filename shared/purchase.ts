@@ -4,8 +4,8 @@
  * данные собирает api/_lib/purchase.ts.
  *
  * Правила владельца (ответы 19.11, заметка «Закупки — вводные для нового чата», раздел 8):
- *  • закупочный товар = артикул без хвоста «-DUBL» (дубли WB Global — тот же товар);
- *  • продажи — WB + Ozon Avto Vibe по ФАКТУ (WB Global с 21.11.2026 не берём — с января 2027 уходим; STILTON и ЯМ тоже нет);
+ *  • закупочный товар = артикул без хвоста «-DUBL» (дубль карточки на WB или Ozon — тот же товар);
+ *  • продажи — WB + Ozon Avto Vibe по ФАКТУ (WB Global закрыт и в расчёт не входит; STILTON и ЯМ тоже нет);
  *  • партии хватает на 30–35 дней + страховой запас ~10 дней;
  *  • срок «оплата → ФФ» — по истории трекера Дениса (в среднем ~37 дней до Москвы);
  *  • мелкими заказами не заказываем: не меньше недели продаж и кратно коробке;
@@ -54,7 +54,7 @@ export type PurchaseInput = {
   name: string;
   articles: string[];
   /** Продажи в день по площадкам (факт, только дни в наличии). */
-  rate: { wb: number; wbg: number; ozon: number };
+  rate: { wb: number; ozon: number };
   /** Продано за 7/30 дней, шт. — показать рядом. */
   sold7: number; sold30: number;
   /** Сколько дней из 30 товар был в наличии (хоть на одной площадке). */
@@ -120,6 +120,8 @@ const DAY = 86_400_000;
 export const addDays = (d: string, n: number) => new Date(Date.parse(d + 'T00:00:00Z') + n * DAY).toISOString().slice(0, 10);
 export const daysBetween = (a: string, b: string) => Math.round((Date.parse(b + 'T00:00:00Z') - Date.parse(a + 'T00:00:00Z')) / DAY);
 export const purchaseKey = (article: string) => String(article ?? '').trim().toUpperCase().replace(/-DUBL$/, '');
+/** Название без хвоста «DUBL» дубля карточки: в «Закупках» это один товар. */
+export const cleanName = (name: string) => String(name ?? '').replace(/[\s/_-]*DUBL\b/gi, '').replace(/\s{2,}/g, ' ').trim();
 
 /**
  * Архив «Закупок» (решение владельца 20.11): главный источник — «План». «Вывод» или архив в «Плане» →
@@ -193,7 +195,7 @@ export function roundToBox(q: number, box: number): number {
 
 /**
  * Сколько товара реально продастся за `days` дней: FBS и едущее — любой площадке, а FBO площадки —
- * не больше её собственных продаж за этот срок (остальное там залежится). WB Global — только FBS.
+ * не больше её собственных продаж за этот срок (остальное там залежится).
  */
 export function usefulStock(x: Pick<PurchaseInput, 'stockFf' | 'transit' | 'fbo' | 'rate'>, days: number, k: number, withTransit = true): number {
   return x.stockFf + (withTransit ? x.transit : 0)
@@ -223,7 +225,7 @@ export function daysUntilOut(x: Pick<PurchaseInput, 'stockFf' | 'transit' | 'fbo
  */
 export function calcRow(x: PurchaseInput, s: PurchaseSettings, today: string, leadDefault: number): PurchaseRow {
   const notes: string[] = [];
-  const factRate = x.rate.wb + x.rate.wbg + x.rate.ozon;
+  const factRate = x.rate.wb + x.rate.ozon;
   let rate = factRate, basis: PurchaseRow['rateBasis'] = factRate > 0 ? 'fact' : 'none';
   if (factRate <= 0 && x.planQty > 0) { rate = x.planQty / 30; basis = 'plan'; notes.push('продаж ещё нет — темп по плану месяца'); }
   const lead = x.leadOwn > 0 && x.leadSamples >= 2 ? Math.round(x.leadOwn) : leadDefault;
@@ -244,7 +246,7 @@ export function calcRow(x: PurchaseInput, s: PurchaseSettings, today: string, le
   // своя история товара год назад; нет и её — запасные цифры из настроек.
   const sc = x.seasonCat;
   const catK = sc ? (() => {
-    const wbW = x.rate.wb + x.rate.wbg, ozW = x.rate.ozon, w = wbW + ozW;
+    const wbW = x.rate.wb, ozW = x.rate.ozon, w = wbW + ozW;
     return sc.wb.map((kw, m) => (w > 0 ? (wbW * kw + ozW * sc.ozon[m]) / w : (kw + sc.ozon[m]) / 2));
   })() : null;
   const ownSeason = !catK && seasonFromHistory(x.history, today, today, 1) !== null;

@@ -22,7 +22,7 @@ import { planForPurchase } from './plan';
 import { fetchWithRetry } from './fetchRetry';
 import { cacheGet, cacheSet, isFresh } from './cache';
 import {
-  DEFAULT_SETTINGS, calcRow, matchCalendarPurchase, median, moneyCheck, parseTracker, planSaysSkip, purchaseKey, resolveSkip, serialToDate, totals,
+  DEFAULT_SETTINGS, calcRow, cleanName, matchCalendarPurchase, median, moneyCheck, parseTracker, planSaysSkip, purchaseKey, resolveSkip, serialToDate, totals,
   type MoneyCheck,
   type PurchaseInput, type PurchaseRow, type PurchaseSettings, type PurchaseTotals, type TransitLot,
 } from '../../shared/purchase';
@@ -306,7 +306,7 @@ async function build(): Promise<PurchaseResponse> {
     } catch (e) { failed.push(`лист «${sh}» не прочитан (${(e as Error).message})`); }
   }
 
-  // WB Global в расчёт не берём (владелец 21.11.2026: с января 2027 уходим с площадки, остаются WB и Ozon).
+  // WB Global в расчёт не входит: направление закрыто (владелец 21.11 и 13.12.2026), считаем только WB и Ozon.
 
   // «В доставке» — товар, заказанный в Китае и ещё не принятый на склад (владелец 19.11: столбец «В пути»
   // листов склада — это перемещения между складами, а заказы из Китая — здесь).
@@ -417,8 +417,8 @@ async function build(): Promise<PurchaseResponse> {
     const inf = info.get(key);
     const leads = tracker.leads.get(key) ?? [];
     const x: PurchaseInput = {
-      key, name: inf?.name || names.get(key) || key, articles: [...st.articles].sort(),
-      rate: { wb: rateOf(s?.wb), wbg: 0, ozon: rateOf(s?.ozon) },
+      key, name: cleanName(inf?.name || names.get(key) || key), articles: [...st.articles].sort(),
+      rate: { wb: rateOf(s?.wb), ozon: rateOf(s?.ozon) },
       sold7: (s?.wb.s7 ?? 0) + (s?.ozon.s7 ?? 0), sold30, inStockDays,
       stockFf: st.ff + moving, stockFbo: fboQ, fbo: fb, transit: chinaQty,
       lots: myLots,

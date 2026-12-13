@@ -4,7 +4,7 @@
  * Запуск: npx tsx scripts/check-purchase.ts
  */
 import {
-  DEFAULT_SETTINGS, calcRow, daysUntilOut, matchCalendarPurchase, mergePlanStatuses, moneyCheck, parseTracker, purchaseKey, resolveSkip, roundToBox, seasonFromHistory, seasonRelative, usefulStock,
+  DEFAULT_SETTINGS, calcRow, cleanName, daysUntilOut, matchCalendarPurchase, mergePlanStatuses, moneyCheck, parseTracker, purchaseKey, resolveSkip, roundToBox, seasonFromHistory, seasonRelative, usefulStock,
   type PurchaseInput,
 } from '../shared/purchase';
 import { addMonths, calcSeason, mainQueries, seasonIndex, winterDrop } from '../shared/season';
@@ -17,43 +17,45 @@ const check = (name: string, got: unknown, want: unknown) => {
 const T = '2026-11-19';
 const S = { ...DEFAULT_SETTINGS, usd: 100 };
 const inp = (p: Partial<PurchaseInput>): PurchaseInput => ({
-  key: 'A', name: 'A', articles: ['A'], rate: { wb: 0, wbg: 0, ozon: 0 }, sold7: 0, sold30: 0, inStockDays: 30,
+  key: 'A', name: 'A', articles: ['A'], rate: { wb: 0, ozon: 0 }, sold7: 0, sold30: 0, inStockDays: 30,
   stockFf: 0, stockFbo: 0, fbo: { wb: 0, ozon: 0 }, transit: 0, lots: [], boxQty: 0, weightG: 1000,
   factoryPrice: 100, landedCost: 150, leadOwn: 0, leadSamples: 0, skip: false, planStatus: '', planQty: 0, ...p,
 });
 
-check('дубль WB Global — тот же товар', purchaseKey('cp-carlinkit-mini-dubl'), 'CP-CARLINKIT-MINI');
+check('дубль карточки — тот же товар', purchaseKey('cp-carlinkit-mini-dubl'), 'CP-CARLINKIT-MINI');
+check('название без DUBL', cleanName('Активатор Carllinkit CC\\AP CCPA DUBL'), 'Активатор Carllinkit CC\\AP CCPA');
+check('название: DUBL в середине', cleanName('Адаптер X-DUBL 2'), 'Адаптер X 2');
 check('коробка: 101 → 150 при коробке 50', roundToBox(101, 50), 150);
 check('без коробки — до целого', roundToBox(10.2, 0), 11);
 
 // FBO Ozon 1000 шт., продаж на Ozon нет, на WB 10 в день: для WB товара нет.
-const x1 = inp({ rate: { wb: 10, wbg: 0, ozon: 0 }, fbo: { wb: 0, ozon: 1000 } });
+const x1 = inp({ rate: { wb: 10, ozon: 0 }, fbo: { wb: 0, ozon: 1000 } });
 check('FBO Ozon не продаётся на WB', usefulStock(x1, 30, 1), 0);
 check('дней до конца — 0', Math.round(daysUntilOut(x1, 10, 1, true)), 0);
 // FBS годится всем: 600 шт. при 10+10 в день = 30 дней.
-const x2 = inp({ rate: { wb: 10, wbg: 0, ozon: 10 }, stockFf: 600 });
+const x2 = inp({ rate: { wb: 10, ozon: 10 }, stockFf: 600 });
 check('FBS общий: 600 / 20 = 30 дней', Math.round(daysUntilOut(x2, 20, 1, true)), 30);
 // FBO WB 100 (хватит WB на 10 дней) + FBS 300: всего продастся за 20 дней 100 + 300 = 400 = 20 × 20.
-const x3 = inp({ rate: { wb: 10, wbg: 0, ozon: 10 }, stockFf: 300, fbo: { wb: 100, ozon: 0 } });
+const x3 = inp({ rate: { wb: 10, ozon: 10 }, stockFf: 300, fbo: { wb: 100, ozon: 0 } });
 check('FBO WB + FBS = 20 дней', Math.round(daysUntilOut(x3, 20, 1, true)), 20);
 
 // Заказ: 10 в день, срок 37, запас 35+10. Остатка нет → поздно, заказ 450, кратно 100 → 500.
-const r1 = calcRow(inp({ rate: { wb: 10, wbg: 0, ozon: 0 }, boxQty: 100 }), S, T, 37);
+const r1 = calcRow(inp({ rate: { wb: 10, ozon: 0 }, boxQty: 100 }), S, T, 37);
 check('нет остатка — поздно', r1.signal, 'late');
 check('заказ на 45 дней кратно коробке', r1.qty, 500);
 check('сумма фабрике', r1.sumFactory, 50_000);
 check('логистика $2/кг × 1 кг × 100 ₽', r1.sumLogistics, 100_000);
 // Остатка на 100 дней: заказать через 100 − 37 − 10 = 53 дня → зелёный, к приходу останется страховой запас 100, заказ 350 — после прихода снова 45 дней.
-const r2 = calcRow(inp({ rate: { wb: 10, wbg: 0, ozon: 0 }, stockFf: 1000 }), S, T, 37);
+const r2 = calcRow(inp({ rate: { wb: 10, ozon: 0 }, stockFf: 1000 }), S, T, 37);
 check('запас есть — зелёный', [r2.signal, r2.daysToOrder, r2.qty], ['ok', 53, 350]);
 // Через 5 дней пора — жёлтый.
-const r3 = calcRow(inp({ rate: { wb: 10, wbg: 0, ozon: 0 }, stockFf: 520 }), S, T, 37);
+const r3 = calcRow(inp({ rate: { wb: 10, ozon: 0 }, stockFf: 520 }), S, T, 37);
 check('заказать в течение недели — жёлтый', [r3.signal, r3.daysToOrder], ['soon', 5]);
 // Лишнее на FBO площадки — пометка.
-const r4 = calcRow(inp({ rate: { wb: 1, wbg: 0, ozon: 5 }, fbo: { wb: 500, ozon: 0 } }), S, T, 37);
+const r4 = calcRow(inp({ rate: { wb: 1, ozon: 5 }, fbo: { wb: 500, ozon: 0 } }), S, T, 37);
 check('лишний FBO WB помечен', r4.notes.some(n => n.includes('FBO WB лишние')), true);
 check('Ozon без товара — поздно, хотя на WB полно', r4.signal, 'late');
-check('не закупаем — без сигнала', calcRow(inp({ rate: { wb: 10, wbg: 0, ozon: 0 }, skip: true }), S, T, 37).signal, 'skip');
+check('не закупаем — без сигнала', calcRow(inp({ rate: { wb: 10, ozon: 0 }, skip: true }), S, T, 37).signal, 'skip');
 check('«Вывод» в «Плане» — сам в архиве', resolveSkip('Вывод', undefined), { skip: true, skipBy: 'plan' });
 check('архив «Плана» — в архиве', resolveSkip('Архив', undefined).skip, true);
 check('статус: старый «Рабочий» на площадке без товара не перебивает «Вывод»', mergePlanStatuses([{ status: 'Рабочий', seen: false }, { status: 'Вывод', seen: true }]), 'Вывод');
@@ -98,7 +100,7 @@ check('описка в годе замечена', bad.lots[0].issues.some(i => 
 
 // Деньги: остаток 1 млн все дни, порог 500 тыс. Срочный товар на 300 тыс. влезает, второй на 400 тыс. — уже нет.
 const cash = Array.from({ length: 200 }, (_, i) => ({ date: new Date(Date.parse(T + 'T00:00:00Z') + i * 864e5).toISOString().slice(0, 10), end: 1_000_000 }));
-const mk = (key: string, d: number, sum: number) => ({ ...calcRow(inp({ key, rate: { wb: 10, wbg: 0, ozon: 0 } }), S, T, 37), key, daysToOrder: d, orderBy: T, signal: 'late' as const, qty: 1, sumFactory: sum, sumLogistics: 0 });
+const mk = (key: string, d: number, sum: number) => ({ ...calcRow(inp({ key, rate: { wb: 10, ozon: 0 } }), S, T, 37), key, daysToOrder: d, orderBy: T, signal: 'late' as const, qty: 1, sumFactory: sum, sumLogistics: 0 });
 const m1 = moneyCheck([mk('A', -1, 300_000), mk('B', 0, 400_000)], cash, 500_000, T, 4);
 check('деньги: первый влезает, второй нет', [m1.affordable, m1.postpone], [['A'], ['B']]);
 check('деньги: не хватает 200 тыс. с сегодня', [m1.firstShort, m1.shortfall], [T, 200_000]);
@@ -140,7 +142,7 @@ check('сезон расчёта: площадка только смягчает
 check('сезон расчёта: Вордстата за 2 года нет — null', calcSeason([{ query: 'q', months: yr('2025-11', Array(12).fill(10)) }], null, '2026-10'), null);
 const kDec = [1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1.5];
 check('множитель: декабрь к ноябрю ×1,5', Math.round(seasonRelative(kDec, '2026-12-01', '2026-12-01', 31) * 100) / 100, 1.5);
-const xs = calcRow(inp({ rate: { wb: 10, wbg: 0, ozon: 0 }, sold30: 300, seasonCat: { category: 'Доски', wb: kDec, ozon: Array(12).fill(1), trendFrom: '' } }), S, '2026-11-01', 20);
+const xs = calcRow(inp({ rate: { wb: 10, ozon: 0 }, sold30: 300, seasonCat: { category: 'Доски', wb: kDec, ozon: Array(12).fill(1), trendFrom: '' } }), S, '2026-11-01', 20);
 check('категория главнее истории', xs.season.by, 'category');
 check('деньги в товаре', calcRow(inp({ stockFf: 1000, stockFbo: 500, transit: 100, landedCost: 150 }), S, T, 20).stockMoney, 225000);
 

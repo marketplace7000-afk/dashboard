@@ -4,7 +4,7 @@
  * Запуск: npx tsx scripts/check-distribution.ts
  */
 import {
-  DEFAULT_DIST_SETTINGS, cleanLines, distribute, fboAllowed, whRate, zoneOfOzonCluster, zoneOfWbRegion,
+  DEFAULT_DIST_SETTINGS, allocateReceipts, cleanLines, distribute, fboAllowed, moveCost, whRate, zoneOfOzonCluster, zoneOfWbRegion,
   type ArticleInput, type WhName,
 } from '../shared/distribution';
 
@@ -72,6 +72,37 @@ check('перемещение Подольск → СПБ', mv ? [mv.from, mv.to
 const tiny = { ...light, art: 'T', ozon: { clusters: { 'Омск': { o30: 6, o7: 1, fbo: 0, going: 0, macro: 4068 } } } };
 check('мелкая поставка помечена', distribute([tiny], S, {}).proposals.find(p => p.kind === 'ozon-fbo')?.small, true);
 check('Ozon FBO только из Подольска', distribute([{ ...light, fbs: fbs({ 'ФФ СПБ': 200 }) }], S, {}).proposals.some(p => p.kind === 'ozon-fbo'), false);
+
+// Честный знак (13.12): тяжёлый/дорогой всё равно на FBO, свой склад запаса не держит, из Уфы везём в Подольск.
+check('Честный знак — только FBO', fboAllowed({ weightKg: 25, cost: 60_000, chz: true }, S, 'fbs').ok, true);
+const chz = { ...light, art: 'C', chz: true, fbs: fbs({ 'ФФ Подольск': 0, 'Склад Уфа': 200, 'ФФ СПБ': 7 }) };
+const r5 = distribute([chz], S, {});
+const chzMove = r5.proposals.find(p => p.kind === 'move');
+check('ЧЗ: из Склада Уфа в Подольск под FBO', chzMove ? [chzMove.from, chzMove.to, chzMove.qty] : null, ['Склад Уфа', 'ФФ Подольск', 53]);
+check('ЧЗ: не везём на свои склады под FBS', r5.proposals.filter(p => p.kind === 'move' && p.to !== 'ФФ Подольск').length, 0);
+check('ЧЗ: остаток на FBS-складе — предупреждение', r5.warnings.some(w => /Честный знак: на «ФФ СПБ»/.test(w)), true);
+const chzPod = distribute([{ ...chz, fbs: fbs({ 'ФФ Подольск': 30 }) }], S, {});
+check('ЧЗ: из Подольска на FBO весь остаток (без запаса FBS)', chzPod.proposals.find(p => p.kind === 'ozon-fbo')?.qty, 30);
+
+// «Цены» (13.12): нет на площадке — там не продаём; нет нигде — товар не считаем.
+check('нет в «Ценах» Ozon — без Ozon FBO', distribute([{ ...light, active: { ozon: false, wb: true } }], S, {}).proposals.filter(p => p.kind === 'ozon-fbo').length, 0);
+const gone = distribute([{ ...light, active: { ozon: false, wb: false } }], S, {});
+check('нет ни в одних «Ценах» — товар не в расчёте', [gone.items.length, gone.proposals.length], [0, 0]);
+
+// Magic Trans: минимум за 15 кг, межгород легче порога — «копим»; Уфа ↔ Уфа — без перевозчика.
+check('Magic Trans МСК → СПб 15 кг', moveCost('ФФ Подольск', 'ФФ СПБ', 15)?.rub, 900 + 1190);
+check('Magic Trans Уфа ↔ Уфа — своя машина', moveCost('Склад Уфа', 'ФФ Уфа', 50), null);
+check('Magic Trans МСК → Уфа 100 кг', moveCost('ФФ Подольск', 'ФФ Уфа', 100)?.rub, 3200 + 1190);
+const lightMove = distribute([{ ...spb, art: 'L', weightKg: 0.3 }], S, {}).proposals.find(p => p.kind === 'move');
+check('межгород 2,1 кг (7 шт × 0,3) — «копим»', [lightMove?.weightKg, lightMove?.small], [2.1, true]);
+check('межгород 840 кг — везём', r4.proposals.find(p => p.kind === 'move')?.small, false);
+
+// Приёмка перемещений по «Приемке»: раньше даты заявки не считаем, строку не делим дважды.
+const got = allocateReceipts(
+  [{ id: 1, to: 'ФФ Уфа', day: '2026-12-10', lines: [{ art: 'A', qty: 30 }] }, { id: 2, to: 'ФФ Уфа', day: '2026-12-11', lines: [{ art: 'a', qty: 10 }] }],
+  [{ day: '2026-12-09', art: 'A', qty: 50, wh: 'ФФ Уфа' }, { day: '2026-12-11', art: 'A', qty: 35, wh: 'ФФ Уфа' }, { day: '2026-12-12', art: 'A', qty: 3, wh: 'ФФ СПБ' }],
+);
+check('приёмка: старая строка и чужой склад не в счёт', [got.get(1), got.get(2)], [{ A: 30 }, { a: 5 }]);
 
 check('строки заявки: ноль выкинут', cleanLines([{ art: 'A', qty: 0 }, { art: 'B', qty: 3 }]), [{ art: 'B', qty: 3, barcode: '', name: '' }]);
 check('строки заявки: пусто — ошибка', cleanLines([]), 'в заявке нет товаров');

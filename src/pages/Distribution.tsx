@@ -3,7 +3,8 @@
  * Предложения считает сервер (api/_lib/distribution.ts → shared/distribution.ts), ИИ проверяет и поясняет.
  * Менеджер правит количество, выбирает «сразу искать слот» или «создать без слота» и жмёт «Создать»:
  *   Ozon FBO — создаёт сервер по API; WB FBO — агент на Mac в кабинете WB, слот ловят «Таймслоты»;
- *   между своими складами — заявка складу.
+ *   между своими складами — строки в «Отгрузку» таблицы «Склад» (по ней работает кладовщик), приёмку получателя
+ *   сайт видит сам по «Приемке»; товары с Честным знаком — только FBO (список в «Настройках»).
  * Ход заявок виден сверху и обновляется сам каждые 10 секунд, пока есть заявки в работе.
  * Стили — src/distribution.css (префикс .ds-).
  */
@@ -25,14 +26,15 @@ type Req = {
 type Ai = { at: number; summary: string; notes: Record<string, string>; warnings: string[]; error?: string } | null;
 type Resp = {
   result: DistResult; failed: string[]; fboAt: string; builtAt: number; ai: Ai; aiRunning: boolean;
-  requests: Req[]; dropoff: { id: number; type: string; name: string } | null;
+  requests: Req[]; dropoff: { id: number; type: string; name: string } | null; chz: string[];
 };
 type Kind = 'all' | 'ozon-fbo' | 'wb-fbo' | 'move';
 
 const MSK = { timeZone: 'Europe/Moscow' } as const;
 const dt = (ms: number | string) => new Date(ms).toLocaleString('ru-RU', { ...MSK, day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
 const n0 = (n: number) => n.toLocaleString('ru-RU');
-const tone = (s: ReqStatus) => s === 'done' || s === 'created' || s === 'shipped' ? 'good' : s === 'need_human' || s === 'failed' ? 'bad' : s === 'cancelled' ? '' : 'info';
+const tone = (s: ReqStatus) => s === 'done' || s === 'created' || s === 'received' ? 'good' : s === 'need_human' || s === 'failed' ? 'bad' : s === 'cancelled' ? '' : 'info';
+const rub = (n: number) => `${n.toLocaleString('ru-RU')} ₽`;
 const moving = (s: ReqStatus) => s === 'queued' || s === 'creating' || s === 'hunting';
 const daysChip = (d: number) => d >= 999 ? null : <span className={`chip ${d <= 3 ? 'bad' : d <= 10 ? 'warn' : 'info'} ds-chip`}>{d <= 0 ? 'уже ноль' : `хватит на ${d} дн`}</span>;
 
@@ -45,6 +47,7 @@ const SETTING_LABEL: Record<keyof DistSettings, string> = {
   minLineQty: 'Не предлагать строку меньше, шт',
   minFboSupply: 'Поставка на FBO — не меньше, шт',
   minMoveQty: 'Перемещение между складами — не меньше, шт',
+  minMoveKg: 'Перемещение в другой город — не легче, кг',
 };
 
 export function Distribution() {
@@ -159,7 +162,11 @@ export function Distribution() {
 }
 
 function ReqCard({ q, busy, post }: { q: Req; busy: boolean; post: (u: string, b?: unknown) => Promise<boolean> }) {
-  const who = q.mp === 'ozon' ? 'сервер по API Ozon' : q.mp === 'wb' ? 'агент на Mac в кабинете WB' : 'склад';
+  const who = q.mp === 'ozon' ? 'сервер по API Ozon' : q.mp === 'wb' ? 'агент на Mac в кабинете WB' : `склад «${q.from}», приёмка — «${q.to}»`;
+  const isMove = q.kind === 'move';
+  const sheetFail = isMove && q.status === 'sent' && q.ext.sheet?.ok === false;
+  const got: Record<string, number> = q.ext.got ?? {};
+  const gotTotal = q.lines.reduce((s, l) => s + Math.min(l.qty, got[l.art] ?? 0), 0);
   return (
     <div className={`ds-req ${moving(q.status) ? 'ds-req--live' : ''}`}>
       <div className="ds-req-head">
@@ -169,18 +176,27 @@ function ReqCard({ q, busy, post }: { q: Req; busy: boolean; post: (u: string, b
           {q.kind !== 'move' && <span className="chip ds-chip">{q.mode === 'slot' ? 'сразу ищет слот' : 'без слота'}</span>}
         </div>
         <div className="ds-req-act">
-          {q.status === 'sent' && <button className="btn btn-sm" disabled={busy} onClick={() => post(`/api/fbo/dist/request/${q.id}`, { cmd: 'shipped' })}>Склад отгрузил</button>}
+          {sheetFail && <button className="btn btn-sm btn-primary" disabled={busy} onClick={() => post(`/api/fbo/dist/request/${q.id}`, { cmd: 'sheet' })}>Записать в таблицу ещё раз</button>}
+          {q.status === 'sent' && !sheetFail && <button className="btn btn-sm" disabled={busy} onClick={() => post(`/api/fbo/dist/request/${q.id}`, { cmd: 'shipped' })}>Склад отгрузил</button>}
+          {isMove && q.status === 'shipped' && <button className="btn btn-sm" disabled={busy} onClick={() => { if (confirm(`Закрыть перемещение №${q.id} вручную? Сделайте это, только если склад принял товар, а приёмка в таблице внесена иначе.`)) void post(`/api/fbo/dist/request/${q.id}`, { cmd: 'close' }); }}>Закрыть</button>}
           {(q.status === 'need_human' || q.status === 'failed') && <button className="btn btn-sm" disabled={busy} onClick={() => post(`/api/fbo/dist/request/${q.id}`, { cmd: 'retry' })}>Повторить</button>}
-          {REQ_OPEN.includes(q.status) && <button className="btn btn-sm" disabled={busy} onClick={() => { if (confirm(`Отменить заявку №${q.id}?`)) void post(`/api/fbo/dist/request/${q.id}`, { cmd: 'cancel' }); }}>Отменить</button>}
+          {REQ_OPEN.includes(q.status) && !(isMove && q.status === 'shipped') && <button className="btn btn-sm" disabled={busy} onClick={() => { if (confirm(isMove ? `Отменить перемещение №${q.id}? Его строки уберу из «Отгрузки» таблицы «Склад».` : `Отменить заявку №${q.id}?`)) void post(`/api/fbo/dist/request/${q.id}`, { cmd: 'cancel' }); }}>Отменить</button>}
         </div>
       </div>
       <div className="ds-req-sub">
-        {q.note ? <b>{q.note}</b> : null}
-        <span className="muted"> · исполнитель — {who} · создал(а) {q.createdBy} {dt(q.createdAt)}{q.ext.huntId ? ` · задание «Таймслотов» №${q.ext.huntId}` : ''}</span>
+        {q.note ? <b className={sheetFail ? 'ds-bad' : undefined}>{q.note}</b> : null}
+        <span className="muted"> · {isMove ? '' : 'исполнитель — '}{who} · создал(а) {q.createdBy} {dt(q.createdAt)}{q.ext.huntId ? ` · задание «Таймслотов» №${q.ext.huntId}` : ''}</span>
       </div>
+      {isMove && (q.status === 'sent' || q.status === 'shipped') && (
+        <div className="ds-steps" aria-label="Ход перемещения">
+          <span className={q.ext.sheet?.ok ? 'ok' : sheetFail ? 'bad' : ''}>1. В таблице «Склад»</span>
+          <span className={q.status === 'shipped' ? 'ok' : ''}>2. Склад отгрузил</span>
+          <span className={gotTotal > 0 ? 'part' : ''}>3. Принято «{q.to}»: {n0(gotTotal)} из {n0(q.qty)}</span>
+        </div>
+      )}
       <details className="ds-more ds-more--in">
         <summary>Товары и ход работы</summary>
-        <div className="ds-req-lines">{q.lines.map(l => <span key={l.art}>{l.art} — {n0(l.qty)}</span>)}</div>
+        <div className="ds-req-lines">{q.lines.map(l => <span key={l.art}>{l.art} — {n0(l.qty)}{isMove && got[l.art] !== undefined ? ` (принято ${n0(got[l.art])})` : ''}</span>)}</div>
         <ol className="ds-events">{q.events.map((e, i) => <li key={i} className={e.level === 'error' ? 'bad' : e.level === 'warn' ? 'warn' : ''}><span className="muted">{dt(e.ts)}</span> {e.text}</li>)}</ol>
       </details>
     </div>
@@ -204,7 +220,7 @@ function PropCard({ p, note, req, dropoff, busy, post }: {
 
   const create = async () => {
     const lines = p.lines.map(l => ({ art: l.art, qty: Math.max(0, Math.floor(Number(qty[l.art]) || 0)), barcode: l.barcode, name: l.name }));
-    const what = isMove ? `Отправить складу «${p.from}» заявку на перемещение в «${p.to}» (${total} шт)?`
+    const what = isMove ? `Создать перемещение «${p.from}» → «${p.to}» (${total} шт)? Строки сразу запишу в «Отгрузку» таблицы «Склад»: остаток «${p.from}» уменьшится, у «${p.to}» товар появится «в пути».`
       : `${p.kind === 'ozon-fbo' ? 'Создать поставку Ozon' : 'Передать агенту создание поставки WB'} (${total} шт)${mode === 'slot' ? ' и сразу искать слот' : ' без слота'}?`;
     if (!confirm(what)) return;
     if (await post('/api/fbo/dist/request', { key: p.key, lines, mode, params: { dateFrom: dateFrom || null, dateTo: dateTo || null, points, types, marginPp } })) setOpen(false);
@@ -216,7 +232,8 @@ function PropCard({ p, note, req, dropoff, busy, post }: {
         <div className="ds-prop-title">
           {isMove ? <TruckIcon size={20} /> : null}
           <span>{proposalTitle(p)}</span>
-          <span className="ds-prop-q">{n0(p.qty)} шт · {p.lines.length} {p.lines.length === 1 ? 'товар' : p.lines.length < 5 ? 'товара' : 'товаров'}{p.weightKg ? ` · ${n0(p.weightKg)} кг` : ''}</span>
+          <span className="ds-prop-q">{n0(p.qty)} шт · {p.lines.length} {p.lines.length === 1 ? 'товар' : p.lines.length < 5 ? 'товара' : 'товаров'}{p.weightKg ? ` · ${n0(p.weightKg)} кг` : ''}
+            {p.cost ? ` · Magic Trans ≈ ${rub(p.cost.rub)}${p.qty ? ` (${rub(Math.round(p.cost.rub / p.qty))}/шт)` : ''}, от ${p.cost.days} дн в пути` : isMove ? ' · внутри города' : ''}</span>
           {daysChip(p.minDays)}
         </div>
         {req ? <span className={`chip ${tone(req.status)} ds-chip`}>{moving(req.status) && <span className="ds-pulse" />}Заявка №{req.id}: {REQ_STATUS_LABEL[req.status]}</span>
@@ -224,15 +241,16 @@ function PropCard({ p, note, req, dropoff, busy, post }: {
       </div>
       {note && <div className="ds-prop-note"><SparkleIcon size={16} weight="fill" /> {note}</div>}
       <div className="ds-scroll">
-        <table className="ds-table">
-          <thead><tr><th>Товар</th><th className="num">Спрос в день</th><th>Запас сейчас</th><th className="num">Нужно</th><th className="num">Отправить</th></tr></thead>
+        <table className="ds-table ds-table--prop">
+          <colgroup><col className="ds-c-name" /><col /><col /><col /><col /></colgroup>
+          <thead><tr><th>Товар</th><th className="c">Спрос в день</th><th className="c">Запас сейчас</th><th className="c">Нужно</th><th className="c">Отправить</th></tr></thead>
           <tbody>{p.lines.map(l => (
             <tr key={l.art}>
               <td><b>{l.art}</b><div className="muted ds-name">{l.name}{l.weightKg ? ` · ${l.weightKg} кг` : ''}</div></td>
-              <td className="num">{l.rate}</td>
-              <td>{daysChip(l.daysLeft)}</td>
-              <td className="num">{n0(l.need)}</td>
-              <td className="num">{open
+              <td className="c">{l.rate}</td>
+              <td className="c">{daysChip(l.daysLeft)}</td>
+              <td className="c">{n0(l.need)}</td>
+              <td className="c">{open
                 ? <input className="ds-qty" type="number" min={0} value={qty[l.art] ?? 0} onChange={e => setQty(s => ({ ...s, [l.art]: Number(e.target.value) }))} />
                 : n0(l.qty)}</td>
             </tr>
@@ -264,7 +282,7 @@ function PropCard({ p, note, req, dropoff, busy, post }: {
           )}
           <div className="ds-form-foot">
             <span className="muted">
-              {isMove ? 'Заявка появится сверху; когда склад отгрузит — отметьте «Склад отгрузил».'
+              {isMove ? `Строки уйдут в «Отгрузку» таблицы «Склад» с пометкой «Заявка №… с сайта» — кладовщик «${p.from}» видит их как обычно. Когда отгрузит — отметьте «Склад отгрузил»; приёмку «${p.to}» сайт увидит сам по «Приемке».`
                 : p.kind === 'ozon-fbo' ? (needDrop ? 'Сначала выберите точку отгрузки Ozon в «Настройках».' : `Создаст сервер по API Ozon, точка отгрузки — ${dropoff!.name}.`)
                 : 'Черновик в кабинете WB создаст агент на Mac' + (mode === 'slot' ? ', затем «Таймслоты» начнут ловить слот.' : '; слот потом можно поставить во вкладке «Поставки и таймслоты».')}
             </span>
@@ -280,6 +298,7 @@ function PropCard({ p, note, req, dropoff, busy, post }: {
 
 function Settings({ d, busy, post }: { d: Resp; busy: boolean; post: (u: string, b?: unknown) => Promise<boolean> }) {
   const [s, setS] = useState<DistSettings>(d.result.settings);
+  const [chz, setChz] = useState(d.chz.join('\n'));
   const [q, setQ] = useState('');
   const [found, setFound] = useState<{ id: number; type: string; name: string; address: string }[] | null>(null);
   const [findErr, setFindErr] = useState<string | null>(null);
@@ -299,7 +318,11 @@ function Settings({ d, busy, post }: { d: Resp; busy: boolean; post: (u: string,
           </label>
         ))}
       </div>
-      <button className="btn btn-primary" disabled={busy} onClick={() => post('/api/fbo/dist/settings', s)}>Сохранить и пересчитать</button>
+      <label className="ds-chz">
+        <span><b>Честный знак — только FBO.</b> <span className="muted">По FBS такие товары не продаём: КИЗы при FBS двигаем сами, при FBO — площадка. Весь остаток везём в Подольск и отправляем на FBO. Артикулы — по одному в строке.</span></span>
+        <textarea rows={5} value={chz} onChange={e => setChz(e.target.value)} />
+      </label>
+      <button className="btn btn-primary" disabled={busy} onClick={() => post('/api/fbo/dist/settings', { ...s, chz: chz.split('\n') })}>Сохранить и пересчитать</button>
 
       <h3 className="ds-h3">Точка отгрузки Ozon (кросс-докинг)</h3>
       <div className="ds-sub">Сюда склад Подольска отвозит поставки Ozon. Сейчас: <b>{d.dropoff ? d.dropoff.name : 'не выбрана'}</b></div>
@@ -327,7 +350,7 @@ function Items({ d, busy, post }: { d: Resp; busy: boolean; post: (u: string, b?
     <section className="card">
       <details className="ds-more">
         <summary>Какие товары можно на FBO ({d.result.items.filter(i => i.fbo).length} из {d.result.items.length})</summary>
-        <div className="ds-sub">Тяжёлые и дорогие — только FBS. Порог — в «Настройках»; для отдельного товара можно поставить отметку вручную.</div>
+        <div className="ds-sub">Тяжёлые и дорогие — только FBS, с Честным знаком — только FBO. Порог и список Честного знака — в «Настройках»; для отдельного товара можно поставить отметку вручную. Товар считается, только если он есть в «Ценах» площадки (не в архиве).</div>
         <input className="fbo-search" type="search" placeholder="Найти товар" value={q} onChange={e => setQ(e.target.value)} />
         <div className="ds-scroll">
           <table className="ds-table">
@@ -335,10 +358,11 @@ function Items({ d, busy, post }: { d: Resp; busy: boolean; post: (u: string, b?
             <tbody>{rows.map(i => (
               <tr key={i.art}>
                 <td><b>{i.art}</b><div className="muted ds-name">{i.name}</div></td>
-                <td className="num">{i.rate.ozon} / {i.rate.wb}</td>
-                <td><span className={`chip ${i.fbo ? 'good' : 'warn'} ds-chip`}>{i.fbo ? 'можно' : 'только FBS'}</span> <span className="muted">{i.why}</span></td>
+                <td className="num">{i.active.ozon ? i.rate.ozon : '—'} / {i.active.wb ? i.rate.wb : '—'}
+                  {(!i.active.ozon || !i.active.wb) && <div className="muted ds-name">нет в «Ценах» {!i.active.ozon ? 'Ozon' : 'WB'}</div>}</td>
+                <td><span className={`chip ${i.chz ? 'info' : i.fbo ? 'good' : 'warn'} ds-chip`}>{i.chz ? 'Честный знак' : i.fbo ? 'можно' : 'только FBS'}</span> <span className="muted">{i.why}</span></td>
                 <td>
-                  <select value={i.mode} disabled={busy} onChange={e => void post('/api/fbo/dist/mode', { art: i.art, mode: e.target.value as ItemMode })}>
+                  <select value={i.mode} disabled={busy || i.chz} onChange={e => void post('/api/fbo/dist/mode', { art: i.art, mode: e.target.value as ItemMode })}>
                     <option value="auto">по порогу</option><option value="fbs">только FBS</option><option value="fbo">можно FBO</option>
                   </select>
                 </td>

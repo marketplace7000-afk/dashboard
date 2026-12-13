@@ -10,7 +10,9 @@
  *       Ozon FBO — создаёт сервер по API (черновик кросс-докинга → склад → слот → заявка), тик ozonTick();
  *       WB FBO   — создаёт агент на Mac в кабинете WB (агенту — ts-poll/creates, отчёт — ts-create),
  *                  дальше «сразу искать слот» = задание «Таймслотам» по созданному черновику;
- *       перемещение между своими складами — заявка складу, отметки «отгружено» ставит менеджер.
+ *       перемещение между своими складами — строки в «Отгрузку» таблицы «Склад» (как вносил кладовщик:
+ *                  дата, артикул, кол-во, куда, «Заявка №… с сайта», откуда); «отгружено» отмечает менеджер,
+ *                  приёмку видим сами по «Приемке» получателя (строки «Поставка» без цены) — trackMoves().
  * Хранилище — .av-cache/distribution.sqlite.
  *
  *   GET  /api/fbo/dist                 → расчёт, пояснения ИИ, заявки, настройки
@@ -18,7 +20,7 @@
  *   POST /api/fbo/dist/settings        → пороги и дни запаса
  *   POST /api/fbo/dist/mode            → { art, mode: 'fbs'|'fbo'|'auto' }
  *   POST /api/fbo/dist/request         → { key, lines, mode: 'slot'|'noslot', params }
- *   POST /api/fbo/dist/request/:id     → { cmd: 'cancel'|'retry'|'shipped' }
+ *   POST /api/fbo/dist/request/:id     → { cmd: 'cancel'|'retry'|'shipped'|'sheet'|'close' }
  *   POST /api/fbo/dist/dropoff         → { search } / { pick: {id, type, name} } — точка отгрузки Ozon
  */
 import { mkdirSync } from 'node:fs';
@@ -36,6 +38,8 @@ import {
   type ArticleInput, type DistResult, type DistSettings, type ItemMode, type Proposal, type ReqMode, type ReqParams, type ReqStatus, type WhName,
 } from '../../shared/distribution';
 import { TS_DEFAULT_POINTS } from '../../shared/timeslots';
+import { allocateReceipts, DEFAULT_CHZ } from '../../shared/distribution';
+import { getUiState } from './uiState';
 
 let DatabaseSync: any = null;
 try { DatabaseSync = require('node:sqlite').DatabaseSync; } catch { DatabaseSync = null; }
@@ -97,6 +101,25 @@ function getModes(): Record<string, ItemMode> {
 function kv(k: string): string | null { return (ddb().prepare('SELECT v FROM dist_setting WHERE k = ?').get(k) as any)?.v ?? null; }
 function setKv(k: string, v: string): void { ddb().prepare('INSERT INTO dist_setting (k, v) VALUES (?, ?) ON CONFLICT(k) DO UPDATE SET v = excluded.v').run(k, v); }
 
+/** Товары с Честным знаком — только FBO. Пока список не правили — DEFAULT_CHZ. */
+export function getChz(): string[] {
+  try { const v = JSON.parse(kv('chz') ?? 'null'); if (Array.isArray(v)) return v.map(String); }
+  catch (e) { console.warn('[dist] список Честного знака не прочитан:', (e as Error).message); }
+  return DEFAULT_CHZ;
+}
+function setChz(v: unknown): string[] | string {
+  const list = (Array.isArray(v) ? v : String(v ?? '').split(/[\n,;]+/)).map(x => String(x).trim()).filter(Boolean);
+  if (list.length > 300) return 'слишком длинный список (больше 300 артикулов)';
+  const uniq = [...new Map(list.map(x => [x.toUpperCase(), x])).values()];
+  setKv('chz', JSON.stringify(uniq));
+  return uniq;
+}
+/** Архив раздела «Цены» (общая память интерфейса): эти карточки не продаём. */
+function priceArchive(mp: 'ozon' | 'wb'): Set<string> {
+  try { return new Set((JSON.parse(getUiState().state[`avtovibe_archived_skus_prices-${mp}`] || '[]') as string[]).map(x => String(x).trim().toUpperCase())); }
+  catch (e) { console.warn(`[dist] архив «Цен» ${mp} не прочитан:`, (e as Error).message); return new Set(); }
+}
+
 // ─── Сбор данных и расчёт ───────────────────────────────────────────────────
 const SHEET_TO_WH: Record<string, WhName> = { 'ФФ Подольск': 'ФФ Подольск', 'ФФ СПБ': 'ФФ СПБ', 'ФФ Уфа': 'ФФ Уфа', 'Склад Уфа': 'Склад Уфа' };
 
@@ -117,6 +140,7 @@ export async function collectInputs(D: FboBundle, failed: string[]): Promise<Art
         art: k, name: '', weightKg: null, cost: null, barcode: '',
         ozon: { clusters: {} }, wb: { regions: {}, fbo: 0, going: 0 },
         fbs: Object.fromEntries(WH_NAMES.map(w => [w, { stock: 0, way: 0 }])) as ArticleInput['fbs'],
+        active: { ozon: true, wb: true }, chz: false,
       };
       map.set(k.toUpperCase(), a);
     }
@@ -159,6 +183,19 @@ export async function collectInputs(D: FboBundle, failed: string[]): Promise<Art
     a.weightKg = inf?.weightG ? inf.weightG / 1000 : null;
     a.cost = inf?.landed ? inf.landed : null;
     a.name = inf?.name || ozName.get(a.art.toUpperCase()) || wbName.get(a.art.toUpperCase()) || a.art;
+  }
+  // «Цены»: товар продаём на площадке, только если он есть в её каталоге и не убран в архив «Цен».
+  // Каталог не пришёл — не гадаем, считаем всё живым (и говорим об этом).
+  const ozCat = new Set(D.ozProducts.map(p => p.art.trim().toUpperCase()));
+  const wbCat = new Set(D.wbCards.map(c => c.art.trim().toUpperCase()));
+  if (!ozCat.size) failed.push('каталог Ozon не получен — фильтр по «Ценам» для Ozon не применён');
+  if (!wbCat.size) failed.push('карточки WB не получены — фильтр по «Ценам» для WB не применён');
+  const ozArch = priceArchive('ozon'), wbArch = priceArchive('wb');
+  const chz = new Set(getChz().map(x => x.toUpperCase()));
+  for (const a of map.values()) {
+    const k = a.art.toUpperCase();
+    a.active = { ozon: (!ozCat.size || ozCat.has(k)) && !ozArch.has(k), wb: (!wbCat.size || wbCat.has(k)) && !wbArch.has(k) };
+    a.chz = chz.has(k);
   }
   // Без спроса и без остатков на своих складах товар в расчёте не нужен.
   return [...map.values()].filter(a => Object.values(a.ozon.clusters).some(c => c.o30 > 0) || Object.values(a.wb.regions).some(r => r.o30 > 0));
@@ -283,8 +320,10 @@ export async function createRequest(b: any, who: string): Promise<ReqView | stri
   const mode: ReqMode = b?.mode === 'noslot' ? 'noslot' : 'slot';
   const params = normParams(b?.params ?? {}, p.mp);
   if (typeof params === 'string') return params;
-  // Одна открытая заявка на направление — защита от двойного нажатия.
-  const dup = ddb().prepare(`SELECT id FROM dist_req WHERE kind = ? AND src = ? AND dst = ? AND status IN (${REQ_OPEN.map(() => '?').join(',')})`).get(p.kind, p.from, p.to, ...REQ_OPEN) as any;
+  // Одна открытая заявка на направление — защита от двойного нажатия (едущее перемещение не мешает новому:
+  // его товар уже в «В пути» таблицы, и расчёт его учёл).
+  const openSt = REQ_OPEN.filter(s => s !== 'shipped');
+  const dup = ddb().prepare(`SELECT id FROM dist_req WHERE kind = ? AND src = ? AND dst = ? AND status IN (${openSt.map(() => '?').join(',')})`).get(p.kind, p.from, p.to, ...openSt) as any;
   if (dup) return `по этому направлению уже есть открытая заявка №${dup.id}`;
   // Лимит Ozon — 500 черновиков в сутки, заявка в поиске слота пересоздаёт черновик ~48 раз в сутки (диспетчер API 13.12).
   if (p.kind === 'ozon-fbo' && mode === 'slot') {
@@ -296,19 +335,138 @@ export async function createRequest(b: any, who: string): Promise<ReqView | stri
   const r = ddb().prepare(`INSERT INTO dist_req (kind, mp, src, dst, macro, lines, mode, params, status, note, created_by, created_at, updated_at)
     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(
     p.kind, p.mp, p.from, p.to, p.macro, JSON.stringify(lines), mode, JSON.stringify(params), status,
-    p.kind === 'move' ? 'передайте складу: собрать и отправить' : p.mp === 'wb' ? 'ждёт агента на Mac' : 'сервер начнёт в течение 5 минут',
+    p.kind === 'move' ? 'записываю в таблицу «Склад»…' : p.mp === 'wb' ? 'ждёт агента на Mac' : 'сервер начнёт в течение 5 минут',
     who, now(), now(),
   );
   const id = Number(r.lastInsertRowid);
-  event(id, 'info', `${who} создал(а) заявку: ${proposalTitle(p)}, ${lines.reduce((s, l) => s + l.qty, 0)} шт, ${mode === 'slot' ? 'сразу искать слот' : 'без слота'}`);
+  event(id, 'info', `${who} создал(а) заявку: ${proposalTitle(p)}, ${lines.reduce((s, l) => s + l.qty, 0)} шт${p.kind === 'move' ? '' : `, ${mode === 'slot' ? 'сразу искать слот' : 'без слота'}`}`);
+  if (p.kind === 'move') await sheetWrite(id);
   return view(getReq(id));
 }
 
-function commandRequest(id: number, cmd: string, who: string): ReqView | string {
+// ─── Перемещения: таблица «Склад» ───────────────────────────────────────────
+// Как вносил кладовщик (история «Отгрузки» с 04.11 по 10.12.2026): строка на артикул — A дата, B артикул,
+// C кол-во, D куда (имя листа склада), E пометка, F пусто, G откуда. Формулы листов сами уменьшают остаток
+// отправителя и показывают «В пути» у получателя; получатель пересчитывает и вносит «Поставку» в «Приемку».
+// Новые строки — сверху (после 19-й), как у Baloo. Пишем вне минут Baloo и проверяем, что строки на месте.
+const SKLAD_ID = () => (process.env.SKLAD_SHEET_ID || '').trim();
+const marker = (id: number) => `Заявка №${id} с сайта`;
+const sheetSerial = (ms: number) => Math.floor((ms + 3 * 3600_000) / 864e5) + 25569;   // дата МСК → число дня Google
+
+async function markerRows(id: number): Promise<number[]> {
+  const { readSheetRange } = await import('./googleSheetsApi');
+  const col = await readSheetRange(SKLAD_ID(), `'Отгрузка'!E20:E12000`);
+  const m = marker(id), out: number[] = [];
+  col.forEach((r, i) => { if (String(r?.[0] ?? '').startsWith(m)) out.push(19 + i); });   // 0-based индекс строки
+  return out;
+}
+async function deleteMarkerRows(id: number, sid: number): Promise<number> {
+  const { sheetBatchUpdate } = await import('./googleSheetsApi');
+  await avoidBusyMinutes();
+  const rows = await markerRows(id);
+  if (!rows.length) return 0;
+  // Снизу вверх — индексы верхних не сдвигаются.
+  await sheetBatchUpdate(SKLAD_ID(), rows.sort((a, b) => b - a).map(i => ({ deleteDimension: { range: { sheetId: sid, dimension: 'ROWS', startIndex: i, endIndex: i + 1 } } })));
+  return rows.length;
+}
+
+/** Записать строки перемещения в «Отгрузку». Ошибка не роняет заявку: видна на экране, есть кнопка «Записать ещё раз». */
+async function sheetWrite(id: number): Promise<void> {
+  const r = getReq(id);
+  if (!r) return;
+  const lines: { art: string; qty: number }[] = JSON.parse(r.lines);
+  try {
+    if (!SKLAD_ID()) throw new Error('не задана таблица «Склад» (SKLAD_SHEET_ID)');
+    const { sheetIdByTitle, sheetBatchUpdate } = await import('./googleSheetsApi');
+    const sid = await sheetIdByTitle(SKLAD_ID(), 'Отгрузка');
+    const note = `${marker(id)} (${r.created_by})`;
+    const rows = lines.map(l => ({
+      values: [
+        { userEnteredValue: { numberValue: sheetSerial(r.created_at) }, userEnteredFormat: { numberFormat: { type: 'DATE', pattern: 'dd.mm.yyyy' } } },
+        { userEnteredValue: { stringValue: l.art } },
+        { userEnteredValue: { numberValue: l.qty } },
+        { userEnteredValue: { stringValue: r.dst } },
+        { userEnteredValue: { stringValue: note } },
+        {},
+        { userEnteredValue: { stringValue: r.src } },
+      ],
+    }));
+    for (let attempt = 1; ; attempt++) {
+      if ((await markerRows(id)).length) await deleteMarkerRows(id, sid);   // остатки прошлой неудачной попытки
+      await avoidBusyMinutes();
+      await sheetBatchUpdate(SKLAD_ID(), [
+        { insertDimension: { range: { sheetId: sid, dimension: 'ROWS', startIndex: 19, endIndex: 19 + rows.length }, inheritFromBefore: false } },
+        { updateCells: { start: { sheetId: sid, rowIndex: 19, columnIndex: 0 }, rows, fields: 'userEnteredValue,userEnteredFormat.numberFormat' } },
+      ]);
+      const got = (await markerRows(id)).length;
+      if (got === rows.length) break;
+      if (attempt >= 2) throw new Error(`в «Отгрузке» нашлось ${got} строк из ${rows.length} — проверьте лист руками`);
+      event(id, 'warn', `в «Отгрузке» нашлось ${got} строк из ${rows.length} (таблицу правили в ту же секунду) — пишу ещё раз`);
+    }
+    setReq(id, { note: 'записано в «Отгрузку» таблицы «Склад» — склад собирает', ext: { sheet: { ok: true, rows: rows.length, at: now() } } });
+    event(id, 'info', `в «Отгрузку» таблицы «Склад» записано ${rows.length} строк (пометка «${marker(id)}»): остаток «${r.src}» уменьшен, у «${r.dst}» товар в пути`);
+  } catch (e) {
+    const msg = (e as Error).message.slice(0, 300);
+    setReq(id, { note: `в таблицу не записано: ${msg}`, ext: { sheet: { ok: false, error: msg, at: now() } } });
+    event(id, 'error', `в таблицу «Склад» не записано: ${msg}`);
+  }
+}
+
+// Приёмку смотрим не чаще раза в 30 минут и только когда есть едущие перемещения.
+let movesCheckedAt = 0;
+export async function trackMoves(force = false): Promise<void> {
+  const open = ddb().prepare("SELECT * FROM dist_req WHERE kind = 'move' AND status IN ('sent', 'shipped')").all() as any[];
+  if (!open.length || (!force && now() - movesCheckedAt < 30 * 60_000)) return;
+  movesCheckedAt = now();
+  try {
+    const { readSheetRange } = await import('./googleSheetsApi');
+    const rows = await readSheetRange(SKLAD_ID(), `'Приемка'!A20:G12000`);
+    const receipts: { day: string; art: string; qty: number; wh: string }[] = [];
+    for (const x of rows) {
+      if (String(x?.[4] ?? '').trim() !== 'Поставка' || String(x?.[3] ?? '').trim() !== '') continue;   // как формула «В пути»
+      const serial = Number(x?.[0]);
+      if (!Number.isFinite(serial) || serial < 40000) continue;
+      receipts.push({ day: new Date((serial - 25569) * 864e5).toISOString().slice(0, 10), art: String(x?.[1] ?? ''), qty: Number(x?.[2]) || 0, wh: String(x?.[6] ?? '').trim() });
+    }
+    const day = (ms: number) => new Date(ms + 3 * 3600_000).toISOString().slice(0, 10);
+    const got = allocateReceipts(open.map(r => ({ id: r.id, to: r.dst, day: day(r.created_at), lines: JSON.parse(r.lines) })), receipts);
+    for (const r of open) {
+      const g = got.get(r.id) ?? {};
+      const lines: { art: string; qty: number }[] = JSON.parse(r.lines);
+      const total = lines.reduce((s, l) => s + l.qty, 0);
+      const have = lines.reduce((s, l) => s + Math.min(l.qty, g[l.art] ?? 0), 0);
+      const prev = JSON.parse(r.ext || '{}').got ?? {};
+      if (JSON.stringify(prev) === JSON.stringify(g)) continue;
+      if (have >= total) {
+        setReq(r.id, { status: 'received', note: `«${r.dst}» принял всё: ${have} шт`, ext: { got: g, receivedAt: now() } });
+        event(r.id, 'info', `«${r.dst}» внёс приёмку в таблицу: принято ${have} из ${total} шт — перемещение закрыто`);
+      } else {
+        const miss = lines.filter(l => (g[l.art] ?? 0) < l.qty).map(l => `${l.art} ${g[l.art] ?? 0}/${l.qty}`).join(', ');
+        setReq(r.id, { status: 'shipped', note: `принято ${have} из ${total} шт — ждём остальное: ${miss}`.slice(0, 300), ext: { got: g } });
+        event(r.id, 'info', `«${r.dst}» принял часть: ${have} из ${total} шт`);
+      }
+    }
+  } catch (e) { console.warn('[dist] приёмка перемещений не прочитана:', (e as Error).message); }
+}
+
+async function commandRequest(id: number, cmd: string, who: string): Promise<ReqView | string> {
   const r = getReq(id);
   if (!r) return 'заявка не найдена';
   if (cmd === 'cancel') {
     if (!REQ_OPEN.includes(r.status)) return 'заявка уже закрыта';
+    if (r.kind === 'move' && r.status === 'shipped') return 'товар уже уехал — отменить нельзя; когда склад примет, заявка закроется сама (или «Закрыть»)';
+    // Перемещение: убрать свои строки из «Отгрузки», иначе остаток отправителя так и останется уменьшенным.
+    if (r.kind === 'move' && SKLAD_ID()) {
+      try {
+        const { sheetIdByTitle } = await import('./googleSheetsApi');
+        const n = await deleteMarkerRows(id, await sheetIdByTitle(SKLAD_ID(), 'Отгрузка'));
+        if (n) event(id, 'info', `из «Отгрузки» таблицы «Склад» убрано ${n} строк заявки`);
+      } catch (e) {
+        const msg = (e as Error).message.slice(0, 200);
+        event(id, 'error', `строки из «Отгрузки» не убраны: ${msg}`);
+        return `не получилось убрать строки из таблицы «Склад»: ${msg}. Заявка не отменена — удалите строки «${marker(id)}» в «Отгрузке» руками или повторите.`;
+      }
+    }
     setReq(id, { status: 'cancelled', note: `отменил(а) ${who}` });
     event(id, 'info', `${who} отменил(а) заявку`);
     // Связанное задание «Таймслотов» тоже останавливаем.
@@ -320,8 +478,16 @@ function commandRequest(id: number, cmd: string, who: string): ReqView | string 
     event(id, 'info', `${who} запустил(а) заявку заново`);
   } else if (cmd === 'shipped') {
     if (r.kind !== 'move' || r.status !== 'sent') return 'отметка «отгружено» — только для перемещения';
-    setReq(id, { status: 'shipped', note: `отгрузку отметил(а) ${who}` });
+    setReq(id, { status: 'shipped', note: `отгрузил «${r.src}» (отметил(а) ${who}) — ждём приёмку «${r.dst}»`, ext: { shippedAt: now() } });
     event(id, 'info', `${who}: склад отгрузил`);
+  } else if (cmd === 'sheet') {
+    if (r.kind !== 'move' || r.status !== 'sent') return 'записать в таблицу можно только перемещение, которое ещё не отгружено';
+    event(id, 'info', `${who}: записать в таблицу «Склад» ещё раз`);
+    await sheetWrite(id);
+  } else if (cmd === 'close') {
+    if (r.kind !== 'move' || r.status !== 'shipped') return 'закрыть вручную можно только едущее перемещение';
+    setReq(id, { status: 'received', note: `закрыл(а) ${who} вручную` });
+    event(id, 'info', `${who} закрыл(а) перемещение вручную (приёмка в таблице не полная или внесена иначе)`);
   } else return 'неизвестная команда';
   return view(getReq(id));
 }
@@ -543,19 +709,32 @@ export async function linkHunts(): Promise<void> {
 // Раз в 5 минут (тот же таймер): заявка остановилась («нужен человек», сбой) или висит без движения дольше 3 часов
 // в «ждёт / создаётся» (агент WB молчит, сервер не может достучаться) — одно сообщение в рабочий чат на заявку и причину.
 export async function watchRequests(): Promise<void> {
+  await trackMoves();
   let rows: any[] = [];
-  try { rows = ddb().prepare("SELECT * FROM dist_req WHERE status IN ('need_human', 'failed', 'queued', 'creating')").all() as any[]; }
+  try { rows = ddb().prepare("SELECT * FROM dist_req WHERE status IN ('need_human', 'failed', 'queued', 'creating', 'sent', 'shipped')").all() as any[]; }
   catch (e) { console.warn('[dist] сторож заявок:', (e as Error).message); return; }
   const { tgSend, tgEscape } = await import('./telegram');
+  const { moveCost } = await import('../../shared/distribution');
   for (const r of rows) {
     const ext = JSON.parse(r.ext || '{}');
-    const stuck = (r.status === 'queued' || r.status === 'creating') && now() - r.updated_at > 3 * 3600_000;
-    const why = r.status === 'need_human' || r.status === 'failed' ? 'stop' : stuck ? 'stuck' : null;
-    if (!why || ext.alerted === why + r.updated_at) continue;
+    const age = now() - r.updated_at;
     const title = proposalTitle({ kind: r.kind, from: r.src, to: r.dst });
-    const text = why === 'stop'
-      ? `⚠️ Заявка №${r.id} (${tgEscape(title)}) остановилась: ${tgEscape(r.note ?? 'нужен человек')}\nОткройте «Остатки» → «Распределение».`
-      : `⏳ Заявка №${r.id} (${tgEscape(title)}) больше 3 часов ждёт ${r.mp === 'wb' ? 'агента на Mac' : 'сервера'}. Проверьте «Остатки» → «Распределение».`;
+    let why: string | null = null, text = '';
+    if (r.status === 'need_human' || r.status === 'failed') {
+      why = 'stop'; text = `⚠️ Заявка №${r.id} (${tgEscape(title)}) остановилась: ${tgEscape(r.note ?? 'нужен человек')}\nОткройте «Остатки» → «Распределение».`;
+    } else if ((r.status === 'queued' || r.status === 'creating') && age > 3 * 3600_000) {
+      why = 'stuck'; text = `⏳ Заявка №${r.id} (${tgEscape(title)}) больше 3 часов ждёт ${r.mp === 'wb' ? 'агента на Mac' : 'сервера'}. Проверьте «Остатки» → «Распределение».`;
+    } else if (r.status === 'sent' && ext.sheet?.ok === false) {
+      why = 'sheet'; text = `⚠️ Перемещение №${r.id} (${tgEscape(title)}) не записалось в таблицу «Склад»: ${tgEscape(ext.sheet.error ?? '')}`;
+    } else if (r.status === 'sent' && age > 2 * 864e5) {
+      why = 'noship'; text = `⏳ Перемещение №${r.id} (${tgEscape(title)}) третий день не отгружено. Спросите «${tgEscape(r.src)}» и отметьте «Склад отгрузил».`;
+    } else if (r.status === 'shipped') {
+      const days = (moveCost(r.src, r.dst, 0)?.days ?? 1) + 4;
+      if (now() - (ext.shippedAt ?? r.updated_at) > days * 864e5) {
+        why = 'noreceive'; text = `⏳ Перемещение №${r.id} (${tgEscape(title)}) едет больше ${days} дней, а «${tgEscape(r.dst)}» не внёс приёмку в таблицу «Склад». ${tgEscape(r.note ?? '')}`;
+      }
+    }
+    if (!why || ext.alerted === why + r.updated_at) continue;
     if (await tgSend(text)) ddb().prepare('UPDATE dist_req SET ext = ? WHERE id = ?').run(JSON.stringify({ ...ext, alerted: why + r.updated_at }), r.id);
   }
 }
@@ -571,7 +750,7 @@ export async function handleDistribution(req: VercelRequest, res: VercelResponse
       if (!aiRunning && (!ai || ai.fboAt !== b.fboAt) && (!ai || now() - ai.at > 6 * 3600_000)) void runAi(b);
       res.status(200).json({
         ok: true, result: b.result, failed: b.failed, fboAt: b.fboAt, builtAt: b.builtAt,
-        ai, aiRunning: !!aiRunning, requests: listRequests(), dropoff: JSON.parse(kv('ozon.dropoff') ?? 'null'),
+        ai, aiRunning: !!aiRunning, requests: listRequests(), dropoff: JSON.parse(kv('ozon.dropoff') ?? 'null'), chz: getChz(),
       });
       return;
     }
@@ -580,6 +759,10 @@ export async function handleDistribution(req: VercelRequest, res: VercelResponse
     if (what === 'recalc') { const x = await getResult(true); void runAi(x); res.status(200).json({ ok: true }); return; }
     if (what === 'ai') { const x = await getResult(); const a = await runAi(x); res.status(200).json({ ok: true, ai: a }); return; }
     if (what === 'settings') {
+      if (b.chz !== undefined) {
+        const c = setChz(b.chz);
+        if (typeof c === 'string') { res.status(400).json({ ok: false, error: c }); return; }
+      }
       const s = setSettings(b);
       if (typeof s === 'string') { res.status(400).json({ ok: false, error: s }); return; }
       await getResult(true); res.status(200).json({ ok: true, settings: s }); return;
@@ -597,7 +780,7 @@ export async function handleDistribution(req: VercelRequest, res: VercelResponse
       res.status(200).json({ ok: true, request: r }); return;
     }
     if (what === 'request' && rest[1]) {
-      const r = commandRequest(Number(rest[1]), String(b.cmd ?? ''), who);
+      const r = await commandRequest(Number(rest[1]), String(b.cmd ?? ''), who);
       if (typeof r === 'string') { res.status(400).json({ ok: false, error: r }); return; }
       res.status(200).json({ ok: true, request: r }); return;
     }

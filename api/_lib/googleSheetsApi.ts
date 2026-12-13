@@ -24,8 +24,13 @@ type ServiceAccount = { client_email: string; private_key: string };
 const TOKEN_URL = 'https://oauth2.googleapis.com/token';
 const SCOPE = 'https://www.googleapis.com/auth/spreadsheets.readonly';
 
+// Запись — отдельный токен с отдельным правом: им пользуется только «Распределение» (строки перемещений
+// в «Отгрузку» таблицы «Склад», 13.12.2026). Чтение по-прежнему идёт токеном «только чтение».
+const SCOPE_WRITE = 'https://www.googleapis.com/auth/spreadsheets';
+
 let cachedSa: ServiceAccount | null | undefined;
 let token: { value: string; expiresAt: number } | null = null;
+let tokenWrite: { value: string; expiresAt: number } | null = null;
 
 function loadServiceAccount(): ServiceAccount | null {
   if (cachedSa !== undefined) return cachedSa;
@@ -58,8 +63,9 @@ export function serviceAccountEmail(): string | null {
 const b64url = (b: Buffer | string) =>
   Buffer.from(b).toString('base64').replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
 
-async function getAccessToken(): Promise<string> {
-  if (token && token.expiresAt > Date.now() + 60_000) return token.value;
+async function getAccessToken(write = false): Promise<string> {
+  const cached = write ? tokenWrite : token;
+  if (cached && cached.expiresAt > Date.now() + 60_000) return cached.value;
   const sa = loadServiceAccount();
   if (!sa) throw new Error('сервисный аккаунт не настроен');
 
@@ -67,7 +73,7 @@ async function getAccessToken(): Promise<string> {
   const header = b64url(JSON.stringify({ alg: 'RS256', typ: 'JWT' }));
   const claim = b64url(JSON.stringify({
     iss: sa.client_email,
-    scope: SCOPE,
+    scope: write ? SCOPE_WRITE : SCOPE,
     aud: TOKEN_URL,
     iat: now,
     exp: now + 3600,
@@ -89,8 +95,37 @@ async function getAccessToken(): Promise<string> {
   if (!res.ok || !j?.access_token) {
     throw new Error(`токен не получен: ${res.status} ${JSON.stringify(j)?.slice(0, 200)}`);
   }
-  token = { value: j.access_token, expiresAt: Date.now() + (Number(j.expires_in) || 3600) * 1000 };
-  return token.value;
+  const t = { value: j.access_token, expiresAt: Date.now() + (Number(j.expires_in) || 3600) * 1000 };
+  if (write) tokenWrite = t; else token = t;
+  return t.value;
+}
+
+/** Номер листа (sheetId) по названию — нужен для вставки и удаления строк. */
+export async function sheetIdByTitle(spreadsheetId: string, title: string): Promise<number> {
+  const access = await getAccessToken();
+  const url = `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(spreadsheetId)}?fields=sheets.properties(sheetId,title)`;
+  const res = await fetch(url, { headers: { Authorization: `Bearer ${access}` }, signal: AbortSignal.timeout(30_000) });
+  if (!res.ok) throw new Error(`Sheets API ${res.status}: ${(await res.text().catch(() => '')).slice(0, 200)}`);
+  const j: any = await res.json();
+  const sh = (j?.sheets ?? []).find((x: any) => x?.properties?.title === title);
+  if (!sh) throw new Error(`в таблице нет листа «${title}»`);
+  return Number(sh.properties.sheetId);
+}
+
+/**
+ * spreadsheets.batchUpdate — все запросы выполняются Google одной операцией (вставка строк и запись в них
+ * не разрываются чужой правкой посередине). 403 — сервисному аккаунту не дали права редактора таблицы.
+ */
+export async function sheetBatchUpdate(spreadsheetId: string, requests: unknown[]): Promise<void> {
+  const access = await getAccessToken(true);
+  const res = await fetch(`https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(spreadsheetId)}:batchUpdate`, {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${access}`, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ requests }),
+    signal: AbortSignal.timeout(30_000),
+  });
+  if (res.status === 403) throw new Error(`нет права записи в таблицу — дайте ${serviceAccountEmail() ?? 'сервисному аккаунту'} доступ «Редактор»`);
+  if (!res.ok) throw new Error(`Sheets API ${res.status}: ${(await res.text().catch(() => '')).slice(0, 200)}`);
 }
 
 /**

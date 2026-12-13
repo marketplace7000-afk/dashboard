@@ -47,7 +47,7 @@ export const SECTIONS = ['dashboard', 'sklad', 'prices', 'reviews', 'chats', 'rn
 export type Section = typeof SECTIONS[number];
 export const SECTION_LABEL: Record<Section, string> = {
   dashboard: 'Дашборд', sklad: 'Склад', prices: 'Цены', reviews: 'Отзывы и вопросы', chats: 'Чаты с покупателями',
-  rnp: 'РНП', plan: 'План', fbo: 'Остатки', ads: 'Реклама', competitors: 'Конкуренты', collectors: 'Сборщики', timeslots: 'Таймслоты', settings: 'Настройки',
+  rnp: 'РНП', plan: 'План', fbo: 'Остатки', ads: 'Реклама', competitors: 'Конкуренты', collectors: 'Сборщики', timeslots: 'Остатки → поставки и таймслоты', settings: 'Настройки',
 };
 export const ROLE_SECTIONS: Record<Role, Section[]> = {
   owner: [...SECTIONS],

@@ -647,6 +647,12 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
   // ─── /api/fbo — «Остатки FBO»: склады площадок по кластерам, поставки, спрос (api/_lib/fboStocks.ts).
   //   GET  /api/fbo          → последний снимок (старше 3 ч — фоном собирается новый)
   //   POST /api/fbo/refresh  → собрать заново (фоном)
+  if (section === 'fbo' && parts[1] === 'dist') {
+    // «Распределение и поставки» (13.12.2026): расчёт, ИИ, заявки на поставки (api/_lib/distribution.ts).
+    const { handleDistribution } = await import('./_lib/distribution');
+    const u = authUser(req);
+    return handleDistribution(req, res, parts.slice(2), u.name || u.login || 'владелец');
+  }
   if (section === 'fbo') {
     try {
       const fbo = await import('./_lib/fboStocks');

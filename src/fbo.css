@@ -164,3 +164,6 @@
   .fbo-count { margin-left: 0; }
   .fbo-dgrid { grid-template-columns: 1fr; }
 }
+
+/* 13.12.2026: вкладки раздела «Остатки» (src/pages/Ostatki.tsx). */
+.ost-tabs { margin-bottom: 18px; }

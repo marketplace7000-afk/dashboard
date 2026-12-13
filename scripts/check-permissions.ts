@@ -25,6 +25,15 @@ console.log('Владелец');
 check('меняет ставки', ok(owner, 'ads2', ['action'], 'POST'), true);
 check('пишет цены через прокси Ozon', ok(owner, 'ozon', ['v1', 'product', 'import', 'prices'], 'POST'), true);
 
+console.log('«Распределение» (вкладка «Остатков») — по галочке «Поставки и таймслоты»');
+const stockOnly = user('manager', ['sklad', 'fbo']);
+const supplier = user('manager', ['sklad', 'fbo', 'timeslots']);
+check('остатки без галочки читаются', ok(stockOnly, 'fbo', [], 'GET'), true);
+check('распределение без галочки не читается', ok(stockOnly, 'fbo', ['dist'], 'GET'), false);
+check('заявку без галочки не создать', ok(stockOnly, 'fbo', ['dist', 'request'], 'POST'), false);
+check('с галочкой читается', ok(supplier, 'fbo', ['dist'], 'GET'), true);
+check('с галочкой заявка создаётся', ok(supplier, 'fbo', ['dist', 'request'], 'POST'), true);
+
 console.log('«Ведение карточек» — только владелец');
 check('владелец читает', ok(owner, 'cards', [], 'GET'), true);
 check('владелец закрепляет', ok(owner, 'cards', ['pin'], 'POST'), true);

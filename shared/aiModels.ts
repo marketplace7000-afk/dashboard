@@ -18,7 +18,7 @@
 export type AiArea =
   | 'reviews' | 'chats' | 'knowledge'
   | 'dashboard' | 'prices' | 'assistant'
-  | 'ads' | 'competitors' | 'other';
+  | 'ads' | 'competitors' | 'distribution' | 'other';
 
 export type AiAreaInfo = {
   key: AiArea;
@@ -38,6 +38,7 @@ export const AI_AREAS: AiAreaInfo[] = [
   { key: 'assistant', label: 'ИИ-помощник', hint: 'Чат в правом нижнем углу кабинета' },
   { key: 'ads', label: 'Реклама', hint: 'Сейчас автопилот и советы по рекламе считаются правилами без ИИ — модель понадобится для будущих ИИ-функций', idle: true },
   { key: 'competitors', label: 'Конкуренты', hint: 'Сейчас советник по конкурентам работает на правилах без ИИ — модель понадобится для будущих ИИ-функций', idle: true },
+  { key: 'distribution', label: 'Распределение и поставки', hint: 'Раз в день проверяет расчёт поставок на FBO и перемещений между складами и коротко объясняет менеджеру, что отправить' },
   { key: 'other', label: 'Всё остальное', hint: 'Редкие служебные вызовы, не попавшие в разделы выше' },
 ];
 
@@ -77,6 +78,7 @@ export const CLAUDE_AI_MODELS: Record<AiArea, string> = {
   assistant: 'claude-opus-5-5',
   ads: 'claude-opus-5-5',
   competitors: 'claude-opus-5-5',
+  distribution: 'claude-sonnet-5-5',
   other: 'claude-opus-5-5',
 };
 
@@ -98,6 +100,8 @@ export const GPT_AI_MODELS: Record<AiArea, string> = {
   assistant: 'gpt-6.2-sol',
   ads: 'gpt-6.2-sol',
   competitors: 'gpt-6.2-sol',
+  // «Распределение» (13.12.2026): цифры и решения с последствиями (деньги на логистику) — Sol; один вызов в сутки.
+  distribution: 'gpt-6.2-sol',
   other: 'gpt-6.2-sol',
 };
 

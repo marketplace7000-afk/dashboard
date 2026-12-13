@@ -40,6 +40,8 @@ function writeSections(section: string, sub: string): Section[] | null | 'owner'
     case 'rnp':
       return ['rnp'];
     case 'fbo':
+      // «Распределение и поставки» (13.12.2026) — создаёт поставки: по галочке «Поставки и таймслоты».
+      if (sub === 'dist') return ['timeslots'];
       return ['fbo'];
     case 'plan':
       return ['plan'];
@@ -57,8 +59,10 @@ function writeSections(section: string, sub: string): Section[] | null | 'owner'
 }
 
 /** Какие разделы нужны, чтобы читать секцию. null — читать может любой, кто вошёл. */
-function readSections(section: string): Section[] | null {
+function readSections(section: string, sub = ''): Section[] | null {
   switch (section) {
+    // «Распределение и поставки» (13.12.2026) — та же галочка, что «Таймслоты».
+    case 'fbo': return sub === 'dist' ? ['timeslots'] : null;
     case 'reviews': return ['reviews', 'chats', 'collectors'];
     case 'agents': return ['collectors'];
     // «Таймслоты» (05.12.2026): задания на ловлю слотов — видны только с галочкой.
@@ -99,7 +103,7 @@ export function checkSectionAccess(user: AuthUser, section: string, rest: string
     return null;
   }
 
-  const need = readSections(section);
+  const need = readSections(section, rest[0] ?? '');
   if (need && !has(need)) return { reason: 'Нет доступа к этому разделу — попросите владельца открыть его в «Доступах»' };
   return null;
 }

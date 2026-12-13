@@ -23,6 +23,7 @@ export function areaForAgent(agent: string | undefined): AiArea {
   if (a === 'price-reason') return 'prices';
   if (a === 'competitors-summary') return 'competitors';
   if (a === 'review-reply') return 'reviews';
+  if (a === 'distribution') return 'distribution';
   if (a.startsWith('advise:')) {
     const m = a.slice('advise:'.length);
     if (m === 'prices' || m === 'promos') return 'prices';

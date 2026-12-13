@@ -267,6 +267,36 @@ export function getPurchase(force = false): Promise<PurchaseResponse> {
   return building;
 }
 
+export type ProductInfo = { name: string; weightG: number; landed: number; box: number };
+
+/**
+ * Вес (H, граммы), закуп (J), «в коробке» (O) и название (D) по строкам листов «Склада».
+ * Ключ — purchaseKey (артикул без «-DUBL»). Общий источник для «Закупок» и «Распределения» (13.12.2026).
+ */
+export async function readProductInfo(failed: string[]): Promise<Map<string, ProductInfo>> {
+  const { readSheetRange } = await import('./googleSheetsApi');
+  const skladId = (process.env.SKLAD_SHEET_ID || '').trim();
+  const info = new Map<string, ProductInfo>();
+  for (const sh of INFO_SHEETS) {
+    try {
+      for (const r of await readSheetRange(skladId, `'${sh}'!A4:O3000`) as any[][]) {
+        const a = String(r?.[2] ?? '').trim();
+        if (!a) continue;
+        const k = purchaseKey(a);
+        const cur = info.get(k) ?? { name: '', weightG: 0, landed: 0, box: 0 };
+        // Основной артикул главнее дубля: у дубля цена бывает выше (ШК, доставка в Китай).
+        const isBase = a.toUpperCase() === k;
+        if (!cur.name || isBase) cur.name = String(r?.[3] ?? '').trim() || cur.name;
+        if (!cur.weightG || isBase) cur.weightG = num(r?.[7]) || cur.weightG;
+        if (!cur.landed || isBase) cur.landed = num(r?.[9]) || cur.landed;
+        if (!cur.box || isBase) cur.box = num(r?.[14]) || cur.box;
+        info.set(k, cur);
+      }
+    } catch (e) { failed.push(`лист «${sh}» не прочитан (${(e as Error).message})`); }
+  }
+  return info;
+}
+
 async function build(): Promise<PurchaseResponse> {
   const today = mskDate(0);
   const failed: string[] = [];
@@ -287,24 +317,7 @@ async function build(): Promise<PurchaseResponse> {
   }
 
   // Вес, закуп, «в коробке», название — строки листов «Склада».
-  const info = new Map<string, { name: string; weightG: number; landed: number; box: number }>();
-  for (const sh of INFO_SHEETS) {
-    try {
-      for (const r of await readSheetRange(skladId, `'${sh}'!A4:O3000`) as any[][]) {
-        const a = String(r?.[2] ?? '').trim();
-        if (!a) continue;
-        const k = purchaseKey(a);
-        const cur = info.get(k) ?? { name: '', weightG: 0, landed: 0, box: 0 };
-        // Основной артикул главнее дубля: у дубля цена бывает выше (ШК, доставка в Китай).
-        const isBase = a.toUpperCase() === k;
-        if (!cur.name || isBase) cur.name = String(r?.[3] ?? '').trim() || cur.name;
-        if (!cur.weightG || isBase) cur.weightG = num(r?.[7]) || cur.weightG;
-        if (!cur.landed || isBase) cur.landed = num(r?.[9]) || cur.landed;
-        if (!cur.box || isBase) cur.box = num(r?.[14]) || cur.box;
-        info.set(k, cur);
-      }
-    } catch (e) { failed.push(`лист «${sh}» не прочитан (${(e as Error).message})`); }
-  }
+  const info = await readProductInfo(failed);
 
   // WB Global в расчёт не входит: направление закрыто (владелец 21.11 и 13.12.2026), считаем только WB и Ozon.
 

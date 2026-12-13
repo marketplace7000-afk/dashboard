@@ -118,7 +118,8 @@ export function buildOzon(D: FboBundle): Source {
 
 export const WB_RUSSIA = 'Россия — все склады WB';
 const WB_ABROAD: [RegExp, string][] = [[/великий камень|минск|брест/i, 'Беларусь'], [/ереван/i, 'Армения'], [/астана|алматы|караганд/i, 'Казахстан'], [/бишкек/i, 'Киргизия']];
-const wbLive = (n: string) => /^Склад WB (СГТ )?РФ$/.test(n) || WB_ABROAD.some(([re]) => re.test(n));
+// 13.12.2026: WB стал делить «Склад WB РФ» по округам («Склад WB РФ ПФО», «… ЦФО»…) — это тоже живой остаток.
+const wbLive = (n: string) => /^Склад WB (СГТ )?РФ( [А-ЯЁ]{2,5})?$/.test(n) || WB_ABROAD.some(([re]) => re.test(n));
 const wbRegion = (n: string) => (WB_ABROAD.find(([re]) => re.test(n)) ?? [null, WB_RUSSIA])[1];
 const WB_SKIP = new Set(['В пути до получателей', 'В пути возвраты на склад WB', 'Всего находится на складах']);
 const OKRUG: Record<string, string> = {

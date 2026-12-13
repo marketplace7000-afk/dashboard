@@ -242,6 +242,14 @@ function scheduleCacheWarm() {
       .catch(e => console.warn('[yougile] проход не запущен:', (e as Error).message));
   });
 
+  // «Распределение и поставки» (13.12.2026): каждые 5 минут — шаг по открытым заявкам Ozon (создание поставки и
+  // поиск слота по API) и сверка заявок WB с заданиями «Таймслотов», сторож остановившихся заявок (сообщение в рабочий чат). Заявок нет — запросов к площадке нет.
+  everyAligned(SLOTS.distOzon, () => {
+    import('./api/_lib/distribution')
+      .then(async m => { await m.ozonTick(); await m.linkHunts(); await m.watchRequests(); })
+      .catch(e => console.warn('[dist] проход не запущен:', (e as Error).message));
+  });
+
   // Выпуски советника по МСК (15.10.2026): за 25–40 минут до выпуска — тот же прогрев,
   // в момент выпуска — сборка сигналов по обеим площадкам (api/_lib/ads/signals.ts).
   import('./api/_lib/ads/signals')

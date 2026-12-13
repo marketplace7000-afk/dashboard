@@ -1,0 +1,71 @@
+/* «Распределение» (13.12.2026) — вкладка «Остатков», src/pages/Distribution.tsx. Корень .sa.ds (стиль А), префикс .ds-. */
+.ds { display: flex; flex-direction: column; gap: 16px; font-size: var(--sa-body); }
+.ds h2 { font-size: var(--sa-h2); font-weight: 600; margin: 0 0 12px; }
+.ds-h3 { font-size: var(--sa-em); font-weight: 600; margin: 22px 0 6px; }
+.ds-count { font-size: var(--sa-cap); font-weight: 400; color: var(--muted); margin-left: 8px; }
+.ds-sub { color: var(--muted); margin: 0 0 12px; line-height: 1.5; }
+.ds-empty { color: var(--muted); padding: 6px 0; }
+.ds-alert { display: flex; align-items: center; gap: 8px; padding: 12px 16px; border-radius: var(--sa-r-s); background: rgba(217,119,6,.10); color: var(--warn); }
+.sa .ds .ds-chip { display: inline-flex; align-items: center; gap: 7px; white-space: nowrap; font-size: var(--sa-cap); padding: 3px 12px; }
+
+.ds-head-row { display: flex; justify-content: space-between; gap: 16px 24px; flex-wrap: wrap; }
+.ds-ai { flex: 1 1 520px; min-width: 0; }
+.ds-ai p { margin: 6px 0 0; line-height: 1.55; }
+.ds-ai-title { display: flex; align-items: center; gap: 8px; font-size: var(--sa-em); font-weight: 600; color: var(--accent); }
+.ds-head-act { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; font-size: var(--sa-cap); }
+.ds-warn { margin: 14px 0 0; padding: 12px 16px 12px 34px; background: #fff7e6; border: 1px solid #f1d9a6; color: #7a5a12; border-radius: var(--sa-r-s); font-size: var(--sa-cap); }
+.ds-warn li + li { margin-top: 4px; }
+
+/* «Идёт работа» — пульсирующая точка */
+.ds-live { display: flex; align-items: center; gap: 10px; margin-top: 6px; color: var(--accent); font-weight: 500; }
+.ds-pulse { width: 9px; height: 9px; border-radius: 50%; background: currentColor; flex-shrink: 0; animation: ds-pulse 1.4s ease-in-out infinite; }
+@keyframes ds-pulse { 0%, 100% { opacity: 1; transform: scale(1); } 50% { opacity: .35; transform: scale(.7); } }
+@media (prefers-reduced-motion: reduce) { .ds-pulse { animation: none; } }
+
+.ds-req, .ds-prop { border: 1px solid var(--border); border-radius: var(--sa-r-m); padding: 16px 20px; display: flex; flex-direction: column; gap: 10px; }
+.ds-req + .ds-req, .ds-prop + .ds-prop, .ds-more > .ds-req, .ds-more > .ds-prop { margin-top: 12px; }
+.ds-req--live { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }
+.ds-req-head, .ds-prop-head { display: flex; justify-content: space-between; align-items: center; gap: 10px 16px; flex-wrap: wrap; }
+.ds-req-title, .ds-prop-title { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; font-size: var(--sa-em); font-weight: 600; min-width: 0; overflow-wrap: anywhere; }
+.ds-prop-q { font-size: var(--sa-body); font-weight: 400; color: var(--muted); }
+.ds-req-act { display: flex; gap: 8px; flex-wrap: wrap; }
+.ds-req-sub { line-height: 1.5; overflow-wrap: anywhere; }
+.ds-req-lines { display: flex; flex-wrap: wrap; gap: 6px 16px; margin: 8px 0; font-variant-numeric: tabular-nums; }
+.ds-events { margin: 6px 0 0; padding-left: 22px; font-size: var(--sa-cap); line-height: 1.55; }
+.ds-events .bad { color: var(--bad); }
+.ds-events .warn { color: var(--warn); }
+.ds-prop-note { display: flex; gap: 8px; align-items: flex-start; background: var(--accent-soft); border-radius: var(--sa-r-s); padding: 10px 14px; line-height: 1.5; }
+.ds-prop-note svg { color: var(--accent); flex-shrink: 0; margin-top: 3px; }
+.ds-props-head { display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap; margin-bottom: 12px; }
+.ds-props-head h2 { margin: 0; }
+
+.ds-more { margin-top: 14px; }
+.ds-more > summary { cursor: pointer; font-weight: 500; color: var(--accent); padding: 4px 0; }
+.ds-more--in { margin-top: 0; }
+.ds-more--in > summary { font-size: var(--sa-cap); }
+
+.ds-scroll { overflow-x: auto; }
+.ds-table { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; }
+.ds-table th { text-align: left; font-weight: 500; color: var(--muted); font-size: var(--sa-cap); padding: 8px 10px; border-bottom: 1px solid var(--border); white-space: nowrap; }
+.ds-table td { padding: 9px 10px; border-bottom: 1px solid var(--border); vertical-align: top; overflow-wrap: anywhere; }
+.ds-table tr:last-child td { border-bottom: 0; }
+.ds-table .num { text-align: right; white-space: nowrap; }
+.ds-name { font-size: var(--sa-small); margin-top: 2px; }
+.ds-qty { width: 90px; text-align: right; font: inherit; padding: 6px 8px; border: 1px solid var(--border); border-radius: var(--sa-r-s); background: var(--bg); color: var(--text); }
+.ds-table select { font: inherit; font-size: var(--sa-cap); padding: 6px 8px; border: 1px solid var(--border); border-radius: var(--sa-r-s); background: var(--bg); color: var(--text); }
+
+.ds-form { border-top: 1px dashed var(--border); padding-top: 14px; display: flex; flex-direction: column; gap: 12px; }
+.ds-form-row { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 18px; }
+.ds-form-row label { display: inline-flex; align-items: center; gap: 8px; }
+.ds-form-row input[type="date"], .ds-form-row input[type="number"] { font: inherit; padding: 7px 10px; border: 1px solid var(--border); border-radius: var(--sa-r-s); background: var(--bg); color: var(--text); }
+.ds-form-row input[type="number"] { width: 90px; }
+.ds-check { cursor: pointer; }
+.ds-form-foot { display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap; }
+.ds-form-foot .muted { flex: 1 1 360px; }
+
+.ds-settings { display: grid; grid-template-columns: repeat(auto-fill, minmax(320px, 1fr)); gap: 12px 24px; margin-bottom: 16px; }
+.ds-settings label { display: flex; justify-content: space-between; align-items: center; gap: 12px; }
+.ds-settings input { width: 100px; font: inherit; padding: 7px 10px; border: 1px solid var(--border); border-radius: var(--sa-r-s); background: var(--bg); color: var(--text); text-align: right; }
+.ds-drop { list-style: none; padding: 0; margin: 10px 0 0; }
+.ds-drop li { display: flex; justify-content: space-between; align-items: center; gap: 12px; padding: 8px 0; border-bottom: 1px solid var(--border); }
+.ds button:focus-visible, .ds input:focus-visible, .ds select:focus-visible, .ds summary:focus-visible { outline: 3px solid var(--accent); outline-offset: 2px; }

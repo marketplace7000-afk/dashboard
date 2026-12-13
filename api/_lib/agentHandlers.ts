@@ -79,12 +79,18 @@ export async function handleAgentApi(req: VercelRequest, res: VercelResponse, re
   }
 
   // «Таймслоты» (05.12.2026): ловец слотов на Mac — черновики, задания, отчёты. См. api/_lib/timeslots.ts.
-  if (what === 'ts-sync' || what === 'ts-poll' || what === 'ts-report') {
+  // «Распределение» (13.12.2026): ts-poll отдаёт ещё заявки «создать черновик WB» (creates), ts-create — отчёт по ним.
+  if (what === 'ts-sync' || what === 'ts-poll' || what === 'ts-report' || what === 'ts-create') {
     try {
       const ts = await import('./timeslots');
-      if (what === 'ts-sync') res.status(200).json({ ok: true, ...ts.syncDrafts(b?.mp === 'ozon' ? 'ozon' : 'wb', Array.isArray(b?.drafts) ? b.drafts : [], !!b?.complete) });
-      else if (what === 'ts-poll') res.status(200).json({ ok: true, ...ts.agentPoll(String(b?.name || 'unknown'), String(b?.version || '')) });
-      else res.status(200).json(ts.agentReport(b));
+      const dist = await import('./distribution');
+      if (what === 'ts-sync') {
+        res.status(200).json({ ok: true, ...ts.syncDrafts(b?.mp === 'ozon' ? 'ozon' : 'wb', Array.isArray(b?.drafts) ? b.drafts : [], !!b?.complete) });
+        void dist.linkHunts();   // состав нового черновика пришёл — можно ставить задание на слот
+      }
+      else if (what === 'ts-poll') res.status(200).json({ ok: true, ...ts.agentPoll(String(b?.name || 'unknown'), String(b?.version || '')), creates: dist.agentCreates() });
+      else if (what === 'ts-create') res.status(200).json(await dist.agentCreateReport(b));
+      else { res.status(200).json(ts.agentReport(b)); void dist.linkHunts(); }
     } catch (e) {
       console.warn(`[timeslots] ${what}:`, (e as Error).message);
       res.status(500).json({ ok: false, error: (e as Error).message });

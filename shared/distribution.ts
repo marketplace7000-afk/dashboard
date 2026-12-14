@@ -160,14 +160,19 @@ export type ArticleInput = {
   barcode: string;
   ozon: {
     /** По кластерам Ozon: заказы покупателей кластера, лежит на FBO кластера, едет в поставках. */
-    clusters: Record<string, Demand & { fbo: number; going: number; macro: number | null }>;
+    /** ret — возвраты покупателей, которые едут обратно на склад кластера (за вычетом брака). */
+    clusters: Record<string, Demand & { fbo: number; going: number; macro: number | null; ret?: number }>;
   };
   wb: {
     /** По регионам покупателя. */
     regions: Record<string, Demand>;
     /** Лежит на FBO WB (все живые склады) и едет в поставках. */
     fbo: number; going: number;
+    /** Возвраты покупателей, которые едут на склады WB (за вычетом брака). */
+    ret?: number;
   };
+  /** Возвраты, которые едут к нам (Ozon «возврат продавцу»), за вычетом брака: на какой из наших складов — неизвестно. */
+  retToUs?: number;
   /** Свои склады: лежит и едет на склад. */
   fbs: Record<WhName, { stock: number; way: number }>;
   /** Есть в «Ценах» площадки (в каталоге и не в архиве «Цен»). Нет — на этой площадке не продаём. */
@@ -286,12 +291,12 @@ export function distribute(input: ArticleInput[], s: DistSettings, modes: Record
       if (act.ozon) for (const [cluster, d] of Object.entries(a.ozon.clusters)) {
         if (d.o30 < s.minOrders30 || d.macro === null) continue;
         const rate = rateOf(d);
-        const have = d.fbo + d.going;
+        const have = d.fbo + d.going + (d.ret ?? 0);   // возвраты покупателей вернутся в этот кластер (14.12.2026)
         const need = Math.ceil(rate * s.coverDays - have);
         if (need >= s.minLineQty) { ozNeed += need; needs.push({ kind: 'ozon-fbo', mp: 'ozon', to: cluster, macro: d.macro, art: a.art, need, daysLeft: days(have, rate), rate, sources: ozonFboSources(cluster) }); }
       }
       if (wbRate > 0) {
-        const have = a.wb.fbo + a.wb.going;
+        const have = a.wb.fbo + a.wb.going + (a.wb.ret ?? 0);
         const need = Math.ceil(wbRate * s.coverDays - have);
         if (need >= s.minLineQty) { wbNeed += need; needs.push({ kind: 'wb-fbo', mp: 'wb', to: 'WB', macro: null, art: a.art, need, daysLeft: days(have, wbRate), rate: wbRate, sources: SOURCES['wb-fbo'] }); }
       }

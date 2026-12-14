@@ -39,6 +39,11 @@ export type FboBundle = {
   ozProducts: { art: string; name: string; img: string }[];
   /** w7 — заказ за последние 7 дней (28.10.2026, для столбца «Заказы 7 дн»); у старых снимков поля нет. */
   ozOrders: { art: string; to: string; from: string; fbs: boolean; q: number; w7?: boolean }[];
+  /**
+   * Возвраты покупателей в пути (14.12.2026, v1/analytics/stocks): fromClient — едут обратно на склад Ozon
+   * этого кластера, toSeller — едут к нам. Только ненулевые строки; у старых снимков поля нет.
+   */
+  ozReturns?: { art: string; cluster: string; fromClient: number; toSeller: number }[];
   wbStock: { vendorCode: string; nmId: number; warehouses: { warehouseName: string; quantity: number }[] }[];
   wbCards: { nm: number; art: string; name: string; img: string }[];
   wbSupplies: { id: number; status: number; created?: string; date?: string | null; fact?: string | null; wh: string; items: { art: string; nm: number; q: number; acc: number }[] }[];
@@ -58,13 +63,29 @@ async function call(url: string, init: RequestInit, tries = 6): Promise<any> {
   for (let i = 0; i < tries; i++) {
     await gate(url, 2, 10 * 60_000); // общая очередь площадки: снимок остатков — фоновая догрузка
     const r = await fetch(url, { ...init, signal: AbortSignal.timeout(60_000) });
-    note(url, r.status, Number(r.headers.get('x-ratelimit-retry') || r.headers.get('retry-after')) || undefined);
-    if (r.status === 429) { await sleep(2500 * (i + 1)); continue; }
+    const retry = Number(r.headers.get('x-ratelimit-retry') || r.headers.get('retry-after')) || 0;
+    note(url, r.status, retry || undefined);
+    // Пауза растёт с попыткой, но не короче, чем просит площадка.
+    if (r.status === 429) { await sleep(Math.max(2500 * (i + 1), retry * 1000)); continue; }
     const t = await r.text();
     if (!r.ok) throw new Error(`${url.replace(/^https:\/\/[^/]+/, '')} → ${r.status} ${t.slice(0, 160)}`);
     try { return JSON.parse(t); } catch { throw new Error(`${url} → не JSON`); }
   }
   throw new Error(`${url.replace(/^https:\/\/[^/]+/, '')} → 429 после ${tries} попыток`);
+}
+
+/**
+ * Окна, когда кабинет Ozon выгружают другие (диспетчер API 14.12.2026), время МСК:
+ * Baloo — :x3:04–:x4:04 и :x8:04–:x9:04, его сверка — :16:00–:18:00 чётного часа, заявки на скидку — :x0:40–:x1:40.
+ */
+export function ozonBusyWindow(d: Date): boolean {
+  const msk = new Date(d.getTime() + 3 * 3600_000);
+  const h = msk.getUTCHours(), m = msk.getUTCMinutes(), t = (m % 10) * 60 + msk.getUTCSeconds();
+  if ((t >= 184 && t < 244) || (t >= 484 && t < 544) || (t >= 40 && t < 100)) return true;
+  return h % 2 === 0 && m >= 16 && m < 18;
+}
+async function waitOzonQuiet(): Promise<void> {
+  for (let i = 0; i < 40 && ozonBusyWindow(new Date()); i++) await sleep(5_000);
 }
 
 const ozHeaders = () => ({ 'Client-Id': process.env.OZON_CLIENT_ID ?? '', 'Api-Key': process.env.OZON_API_KEY ?? '', 'Content-Type': 'application/json' });
@@ -148,16 +169,37 @@ async function collectOzon(notes: string[]) {
 
   // Фото и названия: всё, что в остатках, плюс весь каталог (для товаров только в поставках).
   const ozProducts: FboBundle['ozProducts'] = [];
+  const skus = new Set<string>();
   try {
     const list = await oz('v3/product/list', { filter: { visibility: 'ALL' }, limit: 1000 });
     const pids: string[] = (list.result?.items ?? []).map((x: any) => String(x.product_id));
     for (let i = 0; i < pids.length; i += 1000) {
       const info = await oz('v3/product/info/list', { product_id: pids.slice(i, i + 1000) });
-      for (const p of (info.items ?? [])) ozProducts.push({ art: String(p.offer_id), name: String(p.name ?? ''), img: (p.primary_image?.[0]) || (p.images?.[0]) || '' });
+      for (const p of (info.items ?? [])) {
+        ozProducts.push({ art: String(p.offer_id), name: String(p.name ?? ''), img: (p.primary_image?.[0]) || (p.images?.[0]) || '' });
+        for (const sku of [p.sku, ...(p.sources ?? []).map((x: any) => x?.sku)]) if (Number(sku) > 0) skus.add(String(sku));
+      }
     }
   } catch (e) { notes.push('Ozon: каталог не получен — ' + (e as Error).message); }
 
-  return { ozStock, ozClusters, ozSupplies, ozProducts, ozOrders: [...agg.values()], fbsByWh };
+  // Возвраты покупателей в пути (14.12.2026; владелец: возвратов ~20 %, брака из них 1–3 %) — v1/analytics/stocks по 100 SKU.
+  // Диспетчер API 14.12: страницы не чаще раза в 5 с (правило oz:stocks), не больше 3 попыток, не в чужие окна.
+  // Не пришла хоть одна страница — поля нет (undefined), и collectFbo берёт возвраты из прошлого снимка.
+  let ozReturns: FboBundle['ozReturns'] = [];
+  try {
+    const list = [...skus];
+    if (!list.length) throw new Error('нет списка SKU');
+    for (let i = 0; i < list.length; i += 100) {
+      await waitOzonQuiet();
+      const r = await call('https://api-seller.ozon.ru/v1/analytics/stocks', { method: 'POST', headers: ozHeaders(), body: JSON.stringify({ skus: list.slice(i, i + 100) }) }, 3);
+      for (const it of (r.items ?? [])) {
+        const fromClient = Number(it.return_from_customer_stock_count) || 0, toSeller = Number(it.return_to_seller_stock_count) || 0;
+        if (fromClient > 0 || toSeller > 0) ozReturns.push({ art: String(it.offer_id ?? ''), cluster: String(it.cluster_name ?? ''), fromClient, toSeller });
+      }
+    }
+  } catch (e) { ozReturns = undefined; notes.push('Ozon: возвраты в пути не получены — ' + (e as Error).message); }
+
+  return { ozStock, ozClusters, ozSupplies, ozProducts, ozReturns, ozOrders: [...agg.values()], fbsByWh };
 }
 
 async function collectWb(notes: string[]) {
@@ -277,12 +319,14 @@ async function collectFbs(notes: string[], ozFbsByWh: { art: string; wh: string;
   return { wh, stock, ord };
 }
 
-let running: Promise<FboBundle> | null = null;
+// Замок — на process, а не в модуле: под tsx модуль загружается дважды, и 14.12 сбор шёл двумя копиями
+// одновременно (14:37/14:38, 17:50/17:55 МСК — диспетчер API). Так же сделаны вёдра шлюза.
+const LOCK: { running: Promise<FboBundle> | null } = ((process as any).__AV_FBO_LOCK__ ??= { running: null });
 
 /** Собрать снимок заново (одновременно идёт только один сбор). */
 export function collectFbo(): Promise<FboBundle> {
-  if (running) return running;
-  running = (async () => {
+  if (LOCK.running) return LOCK.running;
+  LOCK.running = (async () => {
     const t0 = Date.now();
     const notes: string[] = [];
     const [o, w] = await Promise.all([collectOzon(notes), collectWb(notes)]);
@@ -298,17 +342,18 @@ export function collectFbo(): Promise<FboBundle> {
       };
       keep('ozStock', 'Ozon: остатки'); keep('ozOrders', 'Ozon: заказы'); keep('ozProducts', 'Ozon: каталог');
       keep('wbStock', 'WB: остатки'); keep('wbOrders', 'WB: заказы'); keep('wbCards', 'WB: карточки');
+      if (!bundle.ozReturns && prev.ozReturns) { bundle.ozReturns = prev.ozReturns; notes.push('Ozon: возвраты в пути — показаны данные прошлого сбора'); }
       if (!bundle.fbs.stock.length && prev.fbs?.stock?.length) { bundle.fbs = prev.fbs; notes.push('Свои склады — показаны данные прошлого сбора'); }
     }
     // Пустой снимок (обе площадки не ответили) не затирает прежний.
     if (bundle.ozStock.length || bundle.wbStock.length) await cacheSet(CACHE_KEY, bundle, KEEP_MS);
     console.warn(`[fbo] собрано за ${Math.round((Date.now() - t0) / 1000)} с: Ozon складов-строк ${bundle.ozStock.length}, поставок ${bundle.ozSupplies.length}; WB товаров ${bundle.wbStock.length}, поставок ${bundle.wbSupplies.length}; свои склады ${bundle.fbs.stock.length}${notes.length ? ' · ' + notes.join('; ') : ''}`);
     return bundle;
-  })().finally(() => { running = null; });
-  return running;
+  })().finally(() => { LOCK.running = null; });
+  return LOCK.running;
 }
 
-export const fboCollecting = () => running !== null;
+export const fboCollecting = () => LOCK.running !== null;
 
 /** Последний снимок; если он старше FBO_REFRESH_MS — запускает сбор фоном. */
 export async function getFbo(): Promise<{ data: FboBundle | null; collecting: boolean; ageMin: number | null }> {

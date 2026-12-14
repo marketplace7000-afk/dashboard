@@ -27,6 +27,7 @@ import {
   type PurchaseInput, type PurchaseRow, type PurchaseSettings, type PurchaseTotals, type TransitLot,
 } from '../../shared/purchase';
 import { dailyCash } from '../../shared/finance';
+import { RETURN_GOOD } from '../../src/utils/fboModel';
 
 let DatabaseSync: any = null;
 try { DatabaseSync = require('node:sqlite').DatabaseSync; } catch { DatabaseSync = null; }
@@ -177,6 +178,28 @@ function salesByKey(today: string, failed: string[]) {
     }
   }
   return { out, names };
+}
+
+/**
+ * Возвраты покупателей в пути по закупочному товару (14.12.2026; владелец: выкуп ~80 %, возвратов ~20 %,
+ * брака из них 1–3 %) — из снимка «Остатков» (fboStocks.ts), новых запросов к площадкам нет.
+ */
+async function returnsByKey(failed: string[]): Promise<Map<string, { wb: number; ozon: number; toUs: number }>> {
+  const out = new Map<string, { wb: number; ozon: number; toUs: number }>();
+  try {
+    const { getFbo } = await import('./fboStocks');
+    const { returnsInWay } = await import('../../src/utils/fboModel');
+    const f = await getFbo();
+    if (!f.data) { failed.push('возвраты покупателей в пути не учтены — снимок «Остатков» ещё не собран'); return out; }
+    if (!f.data.ozReturns) failed.push('возвраты покупателей Ozon в пути учтём со следующего снимка «Остатков» (WB уже учтены)');
+    for (const [art, r] of returnsInWay(f.data)) {
+      const k = purchaseKey(art);
+      const x = out.get(k) ?? { wb: 0, ozon: 0, toUs: 0 };
+      x.wb += r.wb; x.ozon += Object.values(r.ozon).reduce((a, q) => a + q, 0); x.toUs += r.toUs;
+      out.set(k, x);
+    }
+  } catch (e) { failed.push(`возвраты покупателей в пути не учтены (${(e as Error).message})`); }
+  return out;
 }
 
 /** FBO площадок по закупочному товару: последний обход остатков РНП. */
@@ -392,6 +415,7 @@ async function build(): Promise<PurchaseResponse> {
 
   const { out: sales, names } = salesByKey(today, failed);
   const fbo = fboByKey(today, failed);
+  const returning = await returnsByKey(failed);
   const history = await wbHistory(failed);
   const overrides = new Map((pdb().prepare('SELECT key, skip FROM pur_skip').all() as any[]).map(r => [String(r.key), Number(r.skip) === 1] as const));
 
@@ -417,7 +441,12 @@ async function build(): Promise<PurchaseResponse> {
     };
     const sold30 = (s?.wb.s30 ?? 0) + (s?.ozon.s30 ?? 0);
     const p = planByKey.get(key);
-    const fb = fbo.get(key) ?? { wb: 0, ozon: 0 };
+    const fb0 = fbo.get(key) ?? { wb: 0, ozon: 0 };
+    // Возвраты покупателей в пути: едут на склад площадки — это её FBO, едут к нам — наш склад; брак не считаем.
+    const ret = returning.get(key);
+    const good = (q: number) => Math.round(q * RETURN_GOOD);   // 1 шт. остаётся 1, 100 → 97
+    const fb = { wb: fb0.wb + good(ret?.wb ?? 0), ozon: fb0.ozon + good(ret?.ozon ?? 0) };
+    const retUs = good(ret?.toUs ?? 0);
     const fboQ = fb.wb + fb.ozon;
     const myLots = lots.filter(l => l.article === key);
     const chinaQty = myLots.reduce((a, l) => a + l.qty, 0);
@@ -425,7 +454,7 @@ async function build(): Promise<PurchaseResponse> {
     // «В пути» листов склада = перемещения между нашими складами (+ товар из Китая, когда ему назначен склад приёмки):
     // перемещения — это тот же FBS, который скоро будет на месте. Закупки из календаря в «Складе» ещё не видны.
     const moving = Math.max(0, st.transit - (chinaQty - calQty));
-    if (sold30 <= 0 && st.ff + fboQ + moving <= 0 && chinaQty <= 0 && !(p?.qty)) continue;   // не в продаже
+    if (sold30 <= 0 && st.ff + fboQ + moving + retUs <= 0 && chinaQty <= 0 && !(p?.qty)) continue;   // не в продаже
     const inStockDays = new Set([...(s?.wb.inStock ?? []), ...(s?.ozon.inStock ?? [])]).size;
     const inf = info.get(key);
     const leads = tracker.leads.get(key) ?? [];
@@ -433,7 +462,8 @@ async function build(): Promise<PurchaseResponse> {
       key, name: inf?.name || names.get(key) || key, articles: [...st.articles].sort(),
       rate: { wb: rateOf(s?.wb), ozon: rateOf(s?.ozon) },
       sold7: (s?.wb.s7 ?? 0) + (s?.ozon.s7 ?? 0), sold30, inStockDays,
-      stockFf: st.ff + moving, stockFbo: fboQ, fbo: fb, transit: chinaQty,
+      stockFf: st.ff + moving + retUs, stockFbo: fboQ, fbo: fb, transit: chinaQty,
+      ...(ret && ret.wb + ret.ozon + ret.toUs > 0 ? { returning: ret } : {}),
       lots: myLots,
       boxQty: inf?.box ?? 0, weightG: inf?.weightG ?? 0,
       factoryPrice: factory.get(key) ?? 0, landedCost: inf?.landed ?? 0,

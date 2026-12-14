@@ -65,6 +65,11 @@ export type PurchaseInput = {
    */
   stockFf: number; stockFbo: number;
   fbo: { wb: number; ozon: number };
+  /**
+   * Возвраты покупателей в пути, шт (14.12.2026, без скидки на брак): wb/ozon — едут обратно на склады площадки,
+   * toUs — едут к нам. В stockFbo/fbo/stockFf они уже вошли за вычетом брака (RETURN_GOOD); здесь — для показа.
+   */
+  returning?: { wb: number; ozon: number; toUs: number };
   /** Едет из Китая (лист «В доставке»). */
   transit: number;
   lots: TransitLot[];

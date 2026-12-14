@@ -183,7 +183,7 @@ function PurchaseBuy() {
                         </div>
                       </div></td>
                       <td className="num">{r.ratePerDay ? nf1.format(r.ratePerDay) : '–'}{r.rateBasis === 'plan' && <div className="muted pur-sub">по плану</div>}</td>
-                      <td className="num">{nf0.format(r.stockFf + r.stockFbo)}<div className="muted pur-sub">FBS {nf0.format(r.stockFf)} · FBO {nf0.format(r.stockFbo)}</div></td>
+                      <td className="num">{nf0.format(r.stockFf + r.stockFbo)}<div className="muted pur-sub">FBS {nf0.format(r.stockFf)} · FBO {nf0.format(r.stockFbo)}</div>{r.returning && <div className="muted pur-sub" title="Возвраты покупателей, которые сейчас едут обратно (на склады площадок или к нам). Уже входят в остаток, кроме 3 % на брак.">в т.ч. возвраты в пути {nf0.format(r.returning.wb + r.returning.ozon + r.returning.toUs)}</div>}</td>
                       <td className="num">{r.transit ? nf0.format(r.transit) : '–'}{etas.length > 0 && <div className="muted pur-sub">≈ {ddmm(etas[0])}</div>}</td>
                       <td className="num">{r.daysOnHand ?? '–'}{r.transit > 0 && r.daysTotal !== null && <div className="muted pur-sub">с едущим {r.daysTotal}</div>}</td>
                       <td><span className={`pur-sig ${sig.cls}`}>{sig.label}</span><div className="pur-sub">{whenText(r)}</div>{r.gap && <div className="pur-sub bad">не будет с {ddmm(r.gap.from)} до {ddmm(r.gap.to)}</div>}</td>
@@ -212,7 +212,7 @@ function PurchaseBuy() {
       <LotsCard lots={data.lots} />
 
       <div className="muted pur-foot">
-        Продажи — факт за 7 и 30 дней (WB и Ozon; WB Global закрыт и не считается), дни без остатка не считаются. FBS годится любой площадке,
+        Продажи — факт за 7 и 30 дней (WB и Ozon; WB Global закрыт и не считается), дни без остатка не считаются. Возвраты покупателей, которые едут обратно, входят в остаток (кроме 3 % на брак). FBS годится любой площадке,
         FBO продаётся только на своей. Партии должно хватать на {data.settings.coverDays} дн. после прихода + {data.settings.safetyDays} дн. запаса.
         Срок «оплата → ФФ» — по трекеру закупщика ({data.leadSamples} доставок), у товара свой, если доставок ≥ 2.
         Посчитано {new Date(data.builtAt).toLocaleString('ru-RU', { timeZone: 'Europe/Moscow', day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' })}.

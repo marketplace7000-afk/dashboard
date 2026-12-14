@@ -17,6 +17,8 @@ export type FboBundle = {
   ozSupplies: { num: string; state: string; slot?: string; drop?: string; macro: number; items: { art: string; q: number; name?: string; icon?: string }[] }[];
   ozProducts: { art: string; name: string; img: string }[];
   ozOrders: { art: string; to: string; from: string; fbs: boolean; q: number; w7?: boolean }[];
+  /** Возвраты покупателей в пути (14.12.2026); у старых снимков нет. */
+  ozReturns?: { art: string; cluster: string; fromClient: number; toSeller: number }[];
   wbStock: { vendorCode: string; nmId: number; warehouses: { warehouseName: string; quantity: number }[] }[];
   wbCards: { nm: number; art: string; name: string; img: string }[];
   wbSupplies: { id: number; status: number; created?: string; date?: string | null; fact?: string | null; wh: string; items: { art: string; nm: number; q: number; acc: number }[] }[];
@@ -150,6 +152,29 @@ export function buildWb(D: FboBundle): Source {
     orders: D.wbOrders.map(o => ({ art: o.art, q: o.q, fbs: o.fbs, w7: !!o.w7, key: (o.okrug && OKRUG[o.okrug]) || o.okrug || o.country || 'Не указан' })),
     info: art => { const c = card.get(art.toUpperCase()); return { name: c?.name, img: c?.img }; },
   };
+}
+
+/** Доля годных среди возвратов покупателей: брак и непригодное к продаже — 1–3 % (владелец 14.12.2026). */
+export const RETURN_GOOD = 0.97;
+const WB_RETURN_WAY = /^В пути возврат/i;   // «В пути возвраты на склад WB» (раньше «возврата»)
+/** Возвраты покупателей в пути, шт (без скидки на брак). wb — едут на склады WB, ozon — на склад Ozon по кластеру, toUs — к нам. */
+export type ReturnsInWay = { wb: number; ozon: Record<string, number>; toUs: number };
+/** По артикулу (в верхнем регистре): что из возвратов покупателей сейчас едет и куда. */
+export function returnsInWay(D: Pick<FboBundle, 'wbStock' | 'wbCards' | 'ozReturns'>): Map<string, ReturnsInWay> {
+  const out = new Map<string, ReturnsInWay>();
+  const get = (art: string) => { const k = art.trim().toUpperCase(); let x = out.get(k); if (!x) { x = { wb: 0, ozon: {}, toUs: 0 }; out.set(k, x); } return x; };
+  const byNm = new Map(D.wbCards.map(c => [c.nm, c.art]));
+  for (const r of D.wbStock) for (const w of r.warehouses) {
+    if (!WB_RETURN_WAY.test(w.warehouseName) || w.quantity <= 0) continue;
+    const art = r.vendorCode || byNm.get(r.nmId); if (art) get(art).wb += w.quantity;
+  }
+  for (const r of D.ozReturns ?? []) {
+    if (!r.art) continue;
+    const x = get(r.art);
+    if (r.fromClient > 0) x.ozon[r.cluster] = (x.ozon[r.cluster] ?? 0) + r.fromClient;
+    x.toUs += Math.max(0, r.toSeller);
+  }
+  return out;
 }
 
 export type ClusterRow = { name: string; q: number; whs: Map<string, number>; go: number; soon: number; idle: number; done: number; ord: number };

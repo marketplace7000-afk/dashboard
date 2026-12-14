@@ -75,6 +75,9 @@ const RULES: Rule[] = [
   { bucket: 'oz:draft-info',     host: 'api-seller.ozon.ru', path: /^\/v2\/draft\/create\/info/,                  intervalMs: 31_000 },
   { bucket: 'oz:draft-slots',    host: 'api-seller.ozon.ru', path: /^\/v2\/draft\/timeslot\/info/,                intervalMs: 31_000 },
   { bucket: 'oz:supply-create',  host: 'api-seller.ozon.ru', path: /^\/v2\/draft\/supply\/create$/,               intervalMs: 31_000 },
+  // Возвраты покупателей в пути для «Закупок» и «Распределения» (14.12.2026, диспетчер API): лимит не назван,
+  // пробы — 429 «per second», когда кабинет выгружает кто-то ещё. Страницы — не чаще раза в 5 с.
+  { bucket: 'oz:stocks',         host: 'api-seller.ozon.ru', path: /^\/v1\/analytics\/stocks/,                    intervalMs: 5_000 },
   // 12.11.2026: у Ozon общий счётчик ~50 запросов в секунду на кабинет (заголовок ratelimit-remaining),
   // его делят сайт, Baloo и боты. Без интервала наши модули могли выстрелить пачкой — держим ≤ 10 в секунду.
   { bucket: 'oz:seller',         host: 'api-seller.ozon.ru',                                                        intervalMs: 100 },

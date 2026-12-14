@@ -8,6 +8,8 @@ import {
   type ArticleInput, type WhName,
 } from '../shared/distribution';
 import { makeXlsx } from '../api/_lib/xlsxMini';
+import { returnsInWay, RETURN_GOOD } from '../src/utils/fboModel';
+import { ozonBusyWindow } from '../api/_lib/fboStocks';
 
 let fails = 0;
 const check = (name: string, got: unknown, want: unknown) => {
@@ -121,6 +123,24 @@ const xl = makeXlsx('Поставка', [['Баркод', 'Кол-во'], ['204'
 const xs = xl.toString('latin1');
 check('xlsx: zip с листом', [xl.subarray(0, 2).toString(), xs.includes('xl/worksheets/sheet1.xml')], ['PK', true]);
 check('xlsx: экранирование и число', [xl.includes(Buffer.from('A &amp; &lt;B&gt;')), xl.includes(Buffer.from('<v>12</v>'))], [true, true]);
+
+// Возвраты покупателей в пути (14.12.2026): едут обратно на склад кластера — считаются как «едет».
+const withRet = { ...light, ozon: { clusters: { ...light.ozon.clusters, 'Москва, МО и Дальние регионы': { ...light.ozon.clusters['Москва, МО и Дальние регионы'], ret: 20 * RETURN_GOOD } } } };
+check('возвраты в пути уменьшают поставку', distribute([withRet], S, {}).proposals.find(p => p.kind === 'ozon-fbo')?.qty, 53 - 19);
+const ret = returnsInWay({
+  wbCards: [{ nm: 7, art: 'B', name: '', img: '' }],
+  wbStock: [
+    { vendorCode: 'A', nmId: 1, warehouses: [{ warehouseName: 'В пути возвраты на склад WB', quantity: 4 }, { warehouseName: 'Склад WB РФ ЦФО', quantity: 50 }, { warehouseName: 'В пути до получателей', quantity: 9 }] },
+    { vendorCode: '', nmId: 7, warehouses: [{ warehouseName: 'В пути возврата на склад WB', quantity: 2 }] },
+  ],
+  ozReturns: [{ art: 'a', cluster: 'Уфа', fromClient: 3, toSeller: 0 }, { art: 'A', cluster: 'Калининград', fromClient: 0, toSeller: 5 }],
+});
+check('возвраты: WB, Ozon по кластеру, к нам', [ret.get('A'), ret.get('B')], [{ wb: 4, ozon: { 'Уфа': 3 }, toUs: 5 }, { wb: 2, ozon: {}, toUs: 0 }]);
+
+// Окна чужих выгрузок Ozon (МСК = UTC+3): Baloo :x3:04 и :x8:04, сверка :16 чётного часа, заявки на скидку :x0:40.
+const at = (hm: string) => new Date(`2026-12-14T${hm}Z`);
+check('окна Ozon: заняты', ['09:13:30', '09:28:10', '09:50:59', '07:16:30', '09:01:00'].map(t => ozonBusyWindow(at(t))), [true, true, true, true, true]);
+check('окна Ozon: свободны', ['09:13:01', '09:15:00', '08:16:30', '09:06:00', '09:00:30'].map(t => ozonBusyWindow(at(t))), [false, false, false, false, false]);
 
 if (fails) { console.error(`\nРаспределение: ошибок ${fails}`); process.exit(1); }
 console.log('\nРаспределение: в порядке.');

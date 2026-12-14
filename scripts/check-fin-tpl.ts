@@ -125,12 +125,14 @@ const check = (name: string, got: unknown, want: unknown) => {
     const svInt = svRows(sv.id).find(o => o.key === `${sv.id}#%end`)!;
     f.saveOp({ ...svInt, status: 'Исполнено', fact: svInt.plan }, 'Владелец');
     check('проценты, отмеченные «Исполнено» в календаре, считаются выплаченными', f.dealsCalc().find(d => d.id === sv.id)!.remInt, 0);
+    const svStart = new Date(Date.now() + 3 * 3600_000).toISOString().slice(0, 10);
     const sv2 = f.prolongYear({ id: sv.id, months: 12, addInt: false, rate: 18, mode: 'Ежемесячно' }, 'проверка');
     const sv2Rows = svRows(sv2.id).sort((a, b) => a.date.localeCompare(b.date));
     check('продление 1 300 000 на год под 18 % ежемесячно: 12 выплат по 19 500, тело 13.12.2027, лишних строк у старого нет',
       [sv2.amount, sv2.rate, sv2.mode, sv2.start, sv2Rows.filter(o => o.cat === 'Инвестор — проценты').length, sv2Rows[0].plan, sv2Rows[0].date,
         sv2Rows.find(o => o.key === `${sv2.id}#body`)?.date, svRows(sv.id).map(o => o.status)],
-      [1300000, 18, 'Ежемесячно', '2026-12-13', 12, 19500, '2027-01-01', '2027-12-13', ['Исполнено']]);
+      // начало продления — не раньше сегодняшнего дня (14.12: проверка была привязана к дате 13.12 и упала)
+      (() => { const st = [svStart, '2026-12-13'].sort().pop()!; return [1300000, 18, 'Ежемесячно', st, 12, 19500, '2027-01-01', `2027${st.slice(4)}`, ['Исполнено']]; })());
 
     // 10.12: строку перетащили в другой день — переезжает на новую дату и встаёт на своё место
     const [m1, m2] = ['2026-12-16', '2026-12-13'].map(date => f.saveOp({ date, type: 'out', cat: 'Статья', descr: 'перенос ' + date, plan: 100, fact: null, status: 'План', account: '', resp: '', comment: '', key: null }, 'проверка'));

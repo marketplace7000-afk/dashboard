@@ -23,15 +23,17 @@
  *   POST /api/fbo/dist/request/:id     → { cmd: 'cancel'|'retry'|'shipped'|'sheet'|'close' }
  *   POST /api/fbo/dist/dropoff         → { search } / { wh, pick: {id, type, name} } — точка отгрузки Ozon своего склада
  *   POST /api/fbo/dist/file/:id        → { name, b64, text } — файл поставки для склада (Excel) и подпись к нему
+ *   POST /api/fbo/dist/mei-draft/:id   → { text, deadline } — черновик сообщения складу для Мэй
+ *   POST /api/fbo/dist/mei/:id         → { text, deadline, test } — Мэй отправит складу и возьмёт на контроль; { cmd: 'stop' } — снять
  */
-import { mkdirSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { VercelRequest, VercelResponse } from '@vercel/node';
 import { getFbo } from './fboStocks';
 import { getStockSheet } from './stockSheet';
 import { readProductInfo } from './purchase';
 import { purchaseKey } from '../../shared/purchase';
-import { buildOzon, buildWb, type FboBundle } from '../../src/utils/fboModel';
+import { buildOzon, buildWb, returnsInWay, RETURN_GOOD, type FboBundle } from '../../src/utils/fboModel';
 import { gate, note, GatewayBusy } from './gateway';
 import { callAnthropic } from './anthropic';
 import {
@@ -157,6 +159,17 @@ export async function collectInputs(D: FboBundle, failed: string[]): Promise<Art
     if (s.status.kind === 'done' || s.status.inStock) continue;
     for (const i of s.items) cl(get(i.art), s.cluster).going += i.q;
   }
+  // Возвраты покупателей в пути (14.12.2026, владелец: возвратов ~20 %, брака 1–3 %): вернутся на склад
+  // площадки — считаем как «едет», за вычетом брака. Что едет к нам — склад заранее не известен, только в сноске.
+  let retWb = 0, retOz = 0, retUs = 0;
+  for (const [art, r] of returnsInWay(D)) {
+    const a = get(art);
+    if (r.wb > 0) { a.wb.ret = (a.wb.ret ?? 0) + r.wb * RETURN_GOOD; retWb += r.wb; }
+    for (const [c, q] of Object.entries(r.ozon)) { const x = cl(a, c); x.ret = (x.ret ?? 0) + q * RETURN_GOOD; retOz += q; }
+    if (r.toUs > 0) { a.retToUs = (a.retToUs ?? 0) + r.toUs * RETURN_GOOD; retUs += r.toUs; }
+  }
+  if (!D.ozReturns) failed.push('возвраты покупателей Ozon в пути ещё не собраны — учтём со следующего снимка «Остатков»');
+  if (retWb + retOz + retUs > 0) failed.push(`учтены возвраты покупателей в пути: на склады WB ${retWb} шт., на склады Ozon ${retOz} шт., к нам ${retUs} шт. (брак ${Math.round((1 - RETURN_GOOD) * 100)} % не считаем)`);
   for (const o of wb.orders) { const a = get(o.art); const r = (a.wb.regions[o.key] ??= { o30: 0, o7: 0 }); r.o30 += o.q; if (o.w7) r.o7 += o.q; }
   for (const r of wb.stock) get(r.art).wb.fbo += r.q;
   for (const s of wb.supplies) {
@@ -734,6 +747,105 @@ export async function supplyFile(id: number): Promise<{ name: string; b64: strin
   return { name, b64: makeXlsx('Поставка', rows, [18, 26, 14, 24, 48, 16, 12]).toString('base64'), text };
 }
 
+// ─── Мэй: отправка складу и контроль (14.12.2026) ───────────────────────────
+// Сайт кладёт задание в папку, служба Мэй (/opt/ff-inventory/supplies.py) забирает, шлёт в чат склада
+// и пишет ход дел в st/<id>.json. Папка av-data не затирается выкладкой.
+const MEI_DIR = process.env.MEI_SUPPLY_DIR || join(process.cwd(), 'av-data', 'mei');
+const MEI_GROUPS = ['ФФ Подольск', 'Склад Уфа', 'ФФ СПБ', 'ФФ Уфа'];
+function writeAtomic(path: string, data: string | Buffer): void {
+  const tmp = path + '.tmp';
+  writeFileSync(tmp, data);
+  renameSync(tmp, path);
+}
+const mskInput = (ms: number) => new Date(ms + 3 * 3600_000).toISOString().slice(0, 16);
+
+/** Черновик сообщения складу: для поставки — подпись к файлу, для перемещения — список товаров. */
+export async function meiDraft(id: number): Promise<{ text: string; deadline: string } | string> {
+  const r = getReq(id);
+  if (!r) return 'заявка не найдена';
+  const ext = JSON.parse(r.ext || '{}');
+  if (r.kind === 'move') {
+    const lines: { art: string; qty: number }[] = JSON.parse(r.lines);
+    const text = [`Перемещение №${r.id}: «${r.src}» → «${r.dst}», ${lines.reduce((s, l) => s + l.qty, 0)} шт.`,
+      ...lines.map(l => `• ${l.art} — ${l.qty} шт`),
+      'Строки уже в «Отгрузке» таблицы «Склад» с пометкой «Заявка №' + r.id + ' с сайта». Отправить через Magic Trans.'].join('\n');
+    return { text, deadline: mskInput(Date.now() + 2 * 864e5).slice(0, 10) + 'T18:00' };
+  }
+  const f = await supplyFile(id);
+  if (typeof f === 'string') return f;
+  let deadline = '';
+  if (ext.slot?.from) deadline = String(ext.slot.from).slice(0, 16);
+  else if (ext.huntId) {
+    const h = (await import('./timeslots')).getHunt(Number(ext.huntId));
+    if (h?.result?.date && /^\d{4}-\d{2}-\d{2}/.test(h.result.date)) deadline = h.result.date.slice(0, 10) + 'T10:00';
+  }
+  return { text: f.text, deadline };
+}
+
+export async function meiSend(id: number, b: any, who: string): Promise<ReqView | string> {
+  const r = getReq(id);
+  if (!r) return 'заявка не найдена';
+  if (!MEI_GROUPS.includes(r.src)) return `у склада «${r.src}» нет чата с Мэй`;
+  if (!REQ_OPEN.includes(r.status) && r.status !== 'done') return 'заявка закрыта';
+  const text = String(b.text ?? '').trim().slice(0, 3000);
+  if (text.length < 10) return 'напишите сообщение складу';
+  const deadline = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/.test(String(b.deadline ?? '')) ? String(b.deadline) : null;
+  if (!deadline) return 'укажите, до какого времени склад должен отгрузить';
+  mkdirSync(join(MEI_DIR, 'out'), { recursive: true });
+  let file: string | null = null;
+  if (r.kind !== 'move') {
+    const f = await supplyFile(id);
+    if (typeof f === 'string') return f;
+    // имя файла в чате — как у менеджера: «Поставка на <дата> — <склад>.xlsx»
+    mkdirSync(join(MEI_DIR, 'out', String(id)), { recursive: true });
+    file = `out/${id}/${f.name.replace(/[^\p{L}\p{N} .,—-]/gu, ' ')}`;
+    writeAtomic(join(MEI_DIR, file), Buffer.from(f.b64, 'base64'));
+  }
+  const ext = JSON.parse(r.ext || '{}');
+  const rev = Date.now();
+  const job = { id: String(id), rev, group: r.src, test: b.test !== false, text, deadline, file, by: who,
+    title: proposalTitle({ kind: r.kind, from: r.src, to: r.dst }), number: String(ext.orderId ?? '') };
+  writeAtomic(join(MEI_DIR, 'out', `${id}.json`), JSON.stringify(job));
+  setReq(id, { ext: { mei: { rev, test: job.test, deadline, by: who, at: now(), status: 'queued', seen: 0 } } });
+  event(id, 'info', `${who}: Мэй отправит ${job.test ? 'пробно — владельцу в личку' : `в чат «${r.src}»`}, отгрузить до ${deadline.replace('T', ' ')}`);
+  return view(getReq(id));
+}
+
+function meiStop(id: number, who: string): void {
+  const p = join(MEI_DIR, 'out', `${id}.json`);
+  if (!existsSync(p)) return;
+  try {
+    const job = JSON.parse(readFileSync(p, 'utf8'));
+    writeAtomic(p, JSON.stringify({ ...job, stop: true, stoppedBy: who }));
+  } catch (e) { console.warn('[dist] Мэй: снять с контроля не вышло:', (e as Error).message); }
+}
+
+/** Ход дел от Мэй → карточка заявки и журнал событий. Перемещение «склад отгрузил» отмечаем сами. */
+function meiSync(): void {
+  let rows: any[] = [];
+  try { rows = ddb().prepare("SELECT * FROM dist_req WHERE ext LIKE '%\"mei\"%'").all() as any[]; }
+  catch (e) { console.warn('[dist] Мэй: заявки не прочитаны:', (e as Error).message); return; }
+  for (const r of rows) {
+    const ext = JSON.parse(r.ext || '{}');
+    const m = ext.mei; if (!m) continue;
+    const p = join(MEI_DIR, 'st', `${r.id}.json`);
+    if (!existsSync(p)) continue;
+    let st: any;
+    try { st = JSON.parse(readFileSync(p, 'utf8')); } catch (e) { console.warn('[dist] Мэй: статус не читается:', r.id, (e as Error).message); continue; }
+    if (st.rev !== m.rev) continue;   // статус от прошлой отправки
+    const evs: any[] = st.events ?? [];
+    const fresh = evs.slice(m.seen ?? 0);
+    for (const e of fresh) ddb().prepare('INSERT INTO dist_event (req_id, ts, level, text) VALUES (?, ?, ?, ?)').run(r.id, Number(e.ts) || now(), e.kind === 'error' ? 'error' : e.kind === 'warn' ? 'warn' : 'info', `Мэй: ${String(e.text).slice(0, 480)}`);
+    if (!fresh.length && st.status === m.status) continue;
+    const patch: Parameters<typeof setReq>[1] = { ext: { mei: { ...m, status: st.status, seen: evs.length, chat: st.chat_title, sentAt: st.sent_at, ackAt: st.ack_at, shippedAt: st.shipped_at, shipDate: st.ship_date } } };
+    if (st.status === 'shipped' && r.kind === 'move' && r.status === 'sent' && !st.test) {
+      patch.status = 'shipped'; patch.note = `отгрузил «${r.src}» (написал Мэй в чате) — ждём приёмку «${r.dst}»`;
+      patch.ext = { ...patch.ext, shippedAt: now() };
+    }
+    setReq(r.id, patch);
+  }
+}
+
 async function dropoffSearch(q: string): Promise<{ id: number; type: string; name: string; address: string }[]> {
   const j = await oz('v1/warehouse/fbo/list', { filter_by_supply_type: ['CREATE_TYPE_CROSSDOCK'], search: q });
   return (j.search ?? []).slice(0, 20).map((w: any) => ({
@@ -842,7 +954,7 @@ export async function handleDistribution(req: VercelRequest, res: VercelResponse
       if (!aiRunning && (!ai || ai.fboAt !== b.fboAt) && (!ai || now() - ai.at > 6 * 3600_000)) void runAi(b);
       res.status(200).json({
         ok: true, result: b.result, failed: b.failed, fboAt: b.fboAt, builtAt: b.builtAt,
-        ai, aiRunning: !!aiRunning, requests: listRequests(), dropoffs: getDropoffs(), chz: getChz(),
+        ai, aiRunning: !!aiRunning, requests: (meiSync(), listRequests()), dropoffs: getDropoffs(), chz: getChz(),
       });
       return;
     }
@@ -871,6 +983,21 @@ export async function handleDistribution(req: VercelRequest, res: VercelResponse
       if (typeof r === 'string') { res.status(400).json({ ok: false, error: r }); return; }
       res.status(200).json({ ok: true, request: r }); return;
     }
+    if (what === 'mei-draft' && rest[1]) {
+      const f = await meiDraft(Number(rest[1]));
+      if (typeof f === 'string') { res.status(400).json({ ok: false, error: f }); return; }
+      res.status(200).json({ ok: true, ...f }); return;
+    }
+    if (what === 'mei' && rest[1]) {
+      if (b.cmd === 'stop') {
+        const id = Number(rest[1]); meiStop(id, who);
+        const r0 = getReq(id); if (r0) { const m = JSON.parse(r0.ext || '{}').mei; if (m) setReq(id, { ext: { mei: { ...m, status: 'stopped' } } }); event(id, 'info', `${who}: снял(а) с контроля Мэй`); }
+        res.status(200).json({ ok: true }); return;
+      }
+      const r = await meiSend(Number(rest[1]), b, who);
+      if (typeof r === 'string') { res.status(400).json({ ok: false, error: r }); return; }
+      res.status(200).json({ ok: true, request: r }); return;
+    }
     if (what === 'file' && rest[1]) {
       const f = await supplyFile(Number(rest[1]));
       if (typeof f === 'string') { res.status(400).json({ ok: false, error: f }); return; }
@@ -878,6 +1005,7 @@ export async function handleDistribution(req: VercelRequest, res: VercelResponse
     }
     if (what === 'request' && rest[1]) {
       const r = await commandRequest(Number(rest[1]), String(b.cmd ?? ''), who);
+      if (typeof r !== 'string' && b.cmd === 'cancel') meiStop(Number(rest[1]), who);   // отменили — Мэй больше не напоминает
       if (typeof r === 'string') { res.status(400).json({ ok: false, error: r }); return; }
       res.status(200).json({ ok: true, request: r }); return;
     }

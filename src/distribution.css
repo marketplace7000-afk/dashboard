@@ -91,3 +91,13 @@
 .ds-filetext { flex-basis: 100%; display: flex; flex-wrap: wrap; align-items: flex-start; gap: 8px; margin-top: 8px; min-width: 0; }
 .ds-filetext pre { flex-basis: 100%; margin: 0; padding: 10px 12px; border-radius: 8px; background: var(--sa-soft, rgba(0,0,0,.04));
   font-family: inherit; font-size: var(--sa-small); white-space: pre-wrap; overflow-wrap: anywhere; }
+
+/* 14.12: Мэй ведёт поставку */
+.ds-mei { margin-top: 8px; display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+.ds-mei-line { line-height: 1.5; overflow-wrap: anywhere; }
+.ds-mei-form { display: flex; flex-direction: column; gap: 8px; padding: 10px 12px; border-radius: 10px; background: var(--sa-soft, rgba(0,0,0,.04)); min-width: 0; }
+.ds-mei-form label { display: flex; flex-direction: column; gap: 4px; font-size: var(--sa-small); }
+.ds-mei-form label.ds-check { flex-direction: row; align-items: center; gap: 8px; }
+.ds-mei-form textarea { font-family: inherit; font-size: var(--sa-small); width: 100%; box-sizing: border-box; resize: vertical; }
+.ds-mei-form input[type="datetime-local"] { font-family: inherit; font-size: var(--sa-small); max-width: 260px; }
+.ds-mei-help { font-size: var(--sa-small); line-height: 1.5; }

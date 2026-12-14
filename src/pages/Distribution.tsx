@@ -188,6 +188,7 @@ function ReqCard({ q, busy, post }: { q: Req; busy: boolean; post: (u: string, b
         {q.note ? <b className={sheetFail ? 'ds-bad' : undefined}>{q.note}</b> : null}
         <span className="muted"> · {isMove ? '' : 'исполнитель — '}{who} · создал(а) {q.createdBy} {dt(q.createdAt)}{q.ext.huntId ? ` · задание «Таймслотов» №${q.ext.huntId}` : ''}</span>
       </div>
+      {MEI_FROM.includes(q.from) && (REQ_OPEN.includes(q.status) || q.status === 'done') && <MeiPanel q={q} busy={busy} post={post} />}
       {isMove && (q.status === 'sent' || q.status === 'shipped') && (
         <div className="ds-steps" aria-label="Ход перемещения">
           <span className={q.ext.sheet?.ok ? 'ok' : sheetFail ? 'bad' : ''}>1. В таблице «Склад»</span>
@@ -200,6 +201,66 @@ function ReqCard({ q, busy, post }: { q: Req; busy: boolean; post: (u: string, b
         <div className="ds-req-lines">{q.lines.map(l => <span key={l.art}>{l.art} — {n0(l.qty)}{isMove && got[l.art] !== undefined ? ` (принято ${n0(got[l.art])})` : ''}</span>)}</div>
         <ol className="ds-events">{q.events.map((e, i) => <li key={i} className={e.level === 'error' ? 'bad' : e.level === 'warn' ? 'warn' : ''}><span className="muted">{dt(e.ts)}</span> {e.text}</li>)}</ol>
       </details>
+    </div>
+  );
+}
+
+const MEI_FROM = ['ФФ Подольск', 'Склад Уфа', 'ФФ СПБ', 'ФФ Уфа'];
+const MEI_STATUS: Record<string, string> = {
+  queued: 'передала Мэй — отправит в течение минуты', sent: 'отправила, ждёт ответа склада', ack: 'склад взял в работу',
+  shipped: 'склад отгрузил', stopped: 'снято с контроля', failed: 'не смогла отправить',
+};
+
+/** Мэй: отправить складу сообщение (и файл) по заявке и держать её на контроле. */
+function MeiPanel({ q, busy, post }: { q: Req; busy: boolean; post: (u: string, b?: unknown) => Promise<boolean> }) {
+  const m = q.ext.mei as { status: string; test: boolean; deadline: string; chat?: string; shipDate?: string } | undefined;
+  const [open, setOpen] = useState(false);
+  const [text, setText] = useState('');
+  const [deadline, setDeadline] = useState('');
+  const [test, setTest] = useState(true);
+  const [err, setErr] = useState<string | null>(null);
+  const [loading, setLoading] = useState(false);
+  const start = async () => {
+    setOpen(true); setErr(null); setLoading(true);
+    try { const r = await apiPost<{ text: string; deadline: string }>(`/api/fbo/dist/mei-draft/${q.id}`, {}); setText(r.data.text); setDeadline(r.data.deadline); }
+    catch (e) { setErr(errText(e)); }
+    finally { setLoading(false); }
+  };
+  const live = m && ['queued', 'sent', 'ack'].includes(m.status);
+  return (
+    <div className="ds-mei">
+      {m && (
+        <div className="ds-mei-line">
+          <b>Мэй{m.test ? ' (проба — вам в личку)' : m.chat ? ` · ${m.chat}` : ''}:</b> {MEI_STATUS[m.status] ?? m.status}
+          <span className="muted"> · отгрузить до {m.deadline.replace('T', ' ').slice(5).replace(/^(\d\d)-(\d\d)/, '$2.$1')}{m.shipDate ? ` · склад назвал дату ${m.shipDate}` : ''}</span>
+        </div>
+      )}
+      {!open && (
+        <div className="ds-req-act">
+          <button className="btn btn-sm" disabled={busy} onClick={start}>{m ? (m.test ? 'Мэй: отправить по-настоящему' : 'Мэй: отправить ещё раз') : 'Мэй: отправить складу'}</button>
+          {live && <button className="btn btn-sm" disabled={busy} onClick={() => post(`/api/fbo/dist/mei/${q.id}`, { cmd: 'stop' })}>Снять с контроля</button>}
+        </div>
+      )}
+      {open && (
+        <div className="ds-mei-form">
+          <label>Сообщение в чат «{q.from}»{q.kind !== 'move' ? ' (файл поставки Мэй приложит сама)' : ''}
+            <textarea rows={6} value={loading ? 'Готовлю текст…' : text} disabled={loading} onChange={e => setText(e.target.value)} />
+          </label>
+          <label>Отгрузить до (МСК)
+            <input type="datetime-local" value={deadline} onChange={e => setDeadline(e.target.value)} />
+          </label>
+          <label className="ds-check"><input type="checkbox" checked={test} onChange={e => setTest(e.target.checked)} /> Пробно — сначала мне в личку (отвечайте на её сообщение за склад)</label>
+          <div className="ds-mei-help muted">Мэй напишет складу, по ответам отметит «взяли в работу» и «отгрузили», на вопросы ответит или спросит вас. Напоминает только по делу: если за рабочий день склад молчит, утром в день отгрузки и если срок прошёл (не чаще раза в сутки, 10–19 МСК по будням).</div>
+          {err && <div className="ds-alert">{err}</div>}
+          <div className="ds-req-act">
+            <button className="btn btn-sm btn-primary" disabled={busy || loading || !text.trim() || !deadline}
+              onClick={async () => { if (!test && !confirm(`Мэй отправит сообщение в рабочий чат «${q.from}» и возьмёт поставку на контроль. Отправить?`)) return; if (await post(`/api/fbo/dist/mei/${q.id}`, { text, deadline, test })) setOpen(false); }}>
+              {test ? 'Отправить мне пробно' : 'Отправить складу'}
+            </button>
+            <button className="btn btn-sm" onClick={() => setOpen(false)}>Отмена</button>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

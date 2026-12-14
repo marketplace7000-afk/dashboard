@@ -14,7 +14,7 @@ import '../distribution.css';
 import { apiGet, apiPost, errText } from '../api/http';
 import {
   DIST_SETTING_LIMITS, REQ_OPEN, REQ_STATUS_LABEL, WAREHOUSES, proposalTitle,
-  type DistResult, type DistSettings, type ItemMode, type Proposal, type ReqMode, type ReqParams, type ReqStatus,
+  type DistResult, type DistSettings, type Dropoff as Drop, type ItemMode, type Proposal, type ReqMode, type ReqParams, type ReqStatus,
 } from '../../shared/distribution';
 import { TS_DEFAULT_POINTS, TS_SUPPLY_TYPES } from '../../shared/timeslots';
 
@@ -26,7 +26,7 @@ type Req = {
 type Ai = { at: number; summary: string; notes: Record<string, string>; warnings: string[]; error?: string } | null;
 type Resp = {
   result: DistResult; failed: string[]; fboAt: string; builtAt: number; ai: Ai; aiRunning: boolean;
-  requests: Req[]; dropoff: { id: number; type: string; name: string } | null; chz: string[];
+  requests: Req[]; dropoffs: Record<string, Drop>; chz: string[];
 };
 type Kind = 'all' | 'ozon-fbo' | 'wb-fbo' | 'move';
 
@@ -133,11 +133,11 @@ export function Distribution() {
           </div>
         </div>
         {big.length === 0 && <div className="ds-empty">Здесь отправлять нечего: запасов хватает или свободного товара на складах нет (см. «Не хватает товара»).</div>}
-        {big.map(p => <PropCard key={p.key} p={p} note={d.ai?.notes[p.key]} req={openReq.find(q => q.kind === p.kind && q.from === p.from && q.to === p.to)} dropoff={d.dropoff} busy={busy} post={post} />)}
+        {big.map(p => <PropCard key={p.key} p={p} note={d.ai?.notes[p.key]} req={openReq.find(q => q.kind === p.kind && q.from === p.from && q.to === p.to)} dropoff={d.dropoffs?.[p.from] ?? null} busy={busy} post={post} />)}
         {small.length > 0 && (
           <details className="ds-more">
             <summary>Мелкое — пока копим ({small.length}): меньше порога, возить невыгодно</summary>
-            {small.map(p => <PropCard key={p.key} p={p} note={d.ai?.notes[p.key]} req={openReq.find(q => q.kind === p.kind && q.from === p.from && q.to === p.to)} dropoff={d.dropoff} busy={busy} post={post} />)}
+            {small.map(p => <PropCard key={p.key} p={p} note={d.ai?.notes[p.key]} req={openReq.find(q => q.kind === p.kind && q.from === p.from && q.to === p.to)} dropoff={d.dropoffs?.[p.from] ?? null} busy={busy} post={post} />)}
           </details>
         )}
       </section>
@@ -179,6 +179,7 @@ function ReqCard({ q, busy, post }: { q: Req; busy: boolean; post: (u: string, b
           {sheetFail && <button className="btn btn-sm btn-primary" disabled={busy} onClick={() => post(`/api/fbo/dist/request/${q.id}`, { cmd: 'sheet' })}>Записать в таблицу ещё раз</button>}
           {q.status === 'sent' && !sheetFail && <button className="btn btn-sm" disabled={busy} onClick={() => post(`/api/fbo/dist/request/${q.id}`, { cmd: 'shipped' })}>Склад отгрузил</button>}
           {isMove && q.status === 'shipped' && <button className="btn btn-sm" disabled={busy} onClick={() => { if (confirm(`Закрыть перемещение №${q.id} вручную? Сделайте это, только если склад принял товар, а приёмка в таблице внесена иначе.`)) void post(`/api/fbo/dist/request/${q.id}`, { cmd: 'close' }); }}>Закрыть</button>}
+          {!isMove && q.status !== 'cancelled' && <FileButton q={q} />}
           {(q.status === 'need_human' || q.status === 'failed') && <button className="btn btn-sm" disabled={busy} onClick={() => post(`/api/fbo/dist/request/${q.id}`, { cmd: 'retry' })}>Повторить</button>}
           {REQ_OPEN.includes(q.status) && !(isMove && q.status === 'shipped') && <button className="btn btn-sm" disabled={busy} onClick={() => { if (confirm(isMove ? `Отменить перемещение №${q.id}? Его строки уберу из «Отгрузки» таблицы «Склад».` : `Отменить заявку №${q.id}?`)) void post(`/api/fbo/dist/request/${q.id}`, { cmd: 'cancel' }); }}>Отменить</button>}
         </div>
@@ -203,8 +204,43 @@ function ReqCard({ q, busy, post }: { q: Req; busy: boolean; post: (u: string, b
   );
 }
 
+/** Файл поставки для склада (Excel в формате владельца) + подпись к нему для чата склада. */
+function FileButton({ q }: { q: Req }) {
+  const [busy, setBusy] = useState(false);
+  const [text, setText] = useState<string | null>(null);
+  const [err, setErr] = useState<string | null>(null);
+  const get = async () => {
+    setBusy(true); setErr(null);
+    try {
+      const r = await apiPost<{ name: string; b64: string; text: string }>(`/api/fbo/dist/file/${q.id}`, {});
+      const bin = atob(r.data.b64);
+      const buf = new Uint8Array(bin.length);
+      for (let i = 0; i < bin.length; i++) buf[i] = bin.charCodeAt(i);
+      const url = URL.createObjectURL(new Blob([buf], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' }));
+      const a = document.createElement('a'); a.href = url; a.download = r.data.name; a.click();
+      window.setTimeout(() => URL.revokeObjectURL(url), 5000);
+      setText(r.data.text);
+    } catch (e) { setErr(errText(e)); }
+    finally { setBusy(false); }
+  };
+  return (
+    <>
+      <button className="btn btn-sm" disabled={busy} onClick={get} title="Excel для склада: что и сколько положить в поставку">{busy ? 'Готовлю…' : 'Файл для склада'}</button>
+      {err && <span className="ds-bad">{err}</span>}
+      {text && (
+        <div className="ds-filetext">
+          <span className="muted">Подпись к файлу для чата склада:</span>
+          <pre>{text}</pre>
+          <button className="btn btn-sm" onClick={() => { void navigator.clipboard?.writeText(text); }}>Скопировать</button>
+          <button className="btn btn-sm" onClick={() => setText(null)}>Скрыть</button>
+        </div>
+      )}
+    </>
+  );
+}
+
 function PropCard({ p, note, req, dropoff, busy, post }: {
-  p: Proposal; note?: string; req?: Req; dropoff: Resp['dropoff']; busy: boolean; post: (u: string, b?: unknown) => Promise<boolean>;
+  p: Proposal; note?: string; req?: Req; dropoff: Drop | null; busy: boolean; post: (u: string, b?: unknown) => Promise<boolean>;
 }) {
   const [open, setOpen] = useState(false);
   const [qty, setQty] = useState<Record<string, number>>(() => Object.fromEntries(p.lines.map(l => [l.art, l.qty])));
@@ -283,7 +319,7 @@ function PropCard({ p, note, req, dropoff, busy, post }: {
           <div className="ds-form-foot">
             <span className="muted">
               {isMove ? `Строки уйдут в «Отгрузку» таблицы «Склад» с пометкой «Заявка №… с сайта» — кладовщик «${p.from}» видит их как обычно. Когда отгрузит — отметьте «Склад отгрузил»; приёмку «${p.to}» сайт увидит сам по «Приемке».`
-                : p.kind === 'ozon-fbo' ? (needDrop ? 'Сначала выберите точку отгрузки Ozon в «Настройках».' : `Создаст сервер по API Ozon, точка отгрузки — ${dropoff!.name}.`)
+                : p.kind === 'ozon-fbo' ? (needDrop ? `Сначала выберите точку отгрузки Ozon для «${p.from}» в «Настройках».` : `Создаст сервер по API Ozon, «${p.from}» везёт на точку отгрузки ${dropoff!.name}.`)
                 : 'Черновик в кабинете WB создаст агент на Mac' + (mode === 'slot' ? ', затем «Таймслоты» начнут ловить слот.' : '; слот потом можно поставить во вкладке «Поставки и таймслоты».')}
             </span>
             <button className="btn btn-primary" disabled={busy || total <= 0 || needDrop || (p.kind === 'wb-fbo' && mode === 'slot' && (!points.length || !types.length))} onClick={create}>
@@ -296,9 +332,10 @@ function PropCard({ p, note, req, dropoff, busy, post }: {
   );
 }
 
-function Settings({ d, busy, post }: { d: Resp; busy: boolean; post: (u: string, b?: unknown) => Promise<boolean> }) {
-  const [s, setS] = useState<DistSettings>(d.result.settings);
-  const [chz, setChz] = useState(d.chz.join('\n'));
+const OZ_SHIP_FROM = ['ФФ Подольск', 'Склад Уфа'];
+
+/** Точка отгрузки Ozon одного своего склада: сейчас + поиск другой. */
+function DropoffPick({ wh, cur, busy, post }: { wh: string; cur: Drop | null; busy: boolean; post: (u: string, b?: unknown) => Promise<boolean> }) {
   const [q, setQ] = useState('');
   const [found, setFound] = useState<{ id: number; type: string; name: string; address: string }[] | null>(null);
   const [findErr, setFindErr] = useState<string | null>(null);
@@ -307,6 +344,27 @@ function Settings({ d, busy, post }: { d: Resp; busy: boolean; post: (u: string,
     try { const r = await apiPost<{ list: typeof found }>('/api/fbo/dist/dropoff', { search: q }); setFound(r.data.list ?? []); }
     catch (e) { setFindErr(errText(e)); }
   };
+  return (
+    <div className="ds-dropwh">
+      <div className="ds-sub"><b>{wh}</b> везёт поставки Ozon на: <b>{cur ? cur.name : 'не выбрана'}</b></div>
+      <div className="ds-form-row">
+        <input className="fbo-search" placeholder="Другая точка, например «Щербинка»" value={q} onChange={e => setQ(e.target.value)} />
+        <button className="btn btn-sm" disabled={q.trim().length < 4} onClick={search}>Найти</button>
+      </div>
+      {findErr && <div className="ds-alert">{findErr}</div>}
+      {found && (found.length ? (
+        <ul className="ds-drop">{found.map(w => (
+          <li key={w.id}><span><b>{w.name}</b> <span className="muted">{w.address}</span></span>
+            <button className="btn btn-sm" disabled={busy} onClick={async () => { if (await post('/api/fbo/dist/dropoff', { wh, pick: w })) setFound(null); }}>Выбрать</button></li>
+        ))}</ul>
+      ) : <div className="ds-empty">Ничего не нашлось.</div>)}
+    </div>
+  );
+}
+
+function Settings({ d, busy, post }: { d: Resp; busy: boolean; post: (u: string, b?: unknown) => Promise<boolean> }) {
+  const [s, setS] = useState<DistSettings>(d.result.settings);
+  const [chz, setChz] = useState(d.chz.join('\n'));
   return (
     <section className="card">
       <h2>Настройки расчёта</h2>
@@ -319,24 +377,14 @@ function Settings({ d, busy, post }: { d: Resp; busy: boolean; post: (u: string,
         ))}
       </div>
       <label className="ds-chz">
-        <span><b>Честный знак — только FBO.</b> <span className="muted">По FBS такие товары не продаём: КИЗы при FBS двигаем сами, при FBO — площадка. Весь остаток везём в Подольск и отправляем на FBO. Артикулы — по одному в строке.</span></span>
+        <span><b>Честный знак — только FBO.</b> <span className="muted">По FBS такие товары не продаём: КИЗы при FBS двигаем сами, при FBO — площадка. Поставки Ozon — из Подольска и «Склада Уфа», WB — из Подольска. Список совпадает со скриптом таблицы «Склад» (там по FBS шлётся ноль) — меняйте в обоих местах. Артикулы — по одному в строке.</span></span>
         <textarea rows={5} value={chz} onChange={e => setChz(e.target.value)} />
       </label>
       <button className="btn btn-primary" disabled={busy} onClick={() => post('/api/fbo/dist/settings', { ...s, chz: chz.split('\n') })}>Сохранить и пересчитать</button>
 
-      <h3 className="ds-h3">Точка отгрузки Ozon (кросс-докинг)</h3>
-      <div className="ds-sub">Сюда склад Подольска отвозит поставки Ozon. Сейчас: <b>{d.dropoff ? d.dropoff.name : 'не выбрана'}</b></div>
-      <div className="ds-form-row">
-        <input className="fbo-search" placeholder="Название, например «Подольск»" value={q} onChange={e => setQ(e.target.value)} />
-        <button className="btn btn-sm" disabled={q.trim().length < 4} onClick={search}>Найти</button>
-      </div>
-      {findErr && <div className="ds-alert">{findErr}</div>}
-      {found && (found.length ? (
-        <ul className="ds-drop">{found.map(w => (
-          <li key={w.id}><span><b>{w.name}</b> <span className="muted">{w.address}</span></span>
-            <button className="btn btn-sm" disabled={busy} onClick={() => post('/api/fbo/dist/dropoff', { pick: w })}>Выбрать</button></li>
-        ))}</ul>
-      ) : <div className="ds-empty">Ничего не нашлось.</div>)}
+      <h3 className="ds-h3">Точки отгрузки Ozon (кросс-докинг)</h3>
+      <div className="ds-sub">Взяты из истории ваших заявок Ozon. У каждого склада своя точка.</div>
+      {OZ_SHIP_FROM.map(wh => <DropoffPick key={wh} wh={wh} cur={d.dropoffs?.[wh] ?? null} busy={busy} post={post} />)}
     </section>
   );
 }

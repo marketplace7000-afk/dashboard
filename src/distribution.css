@@ -85,3 +85,9 @@
 .ds-bad { color: var(--bad); }
 .ds-chz { display: flex; flex-direction: column; gap: 8px; margin-bottom: 16px; max-width: 720px; line-height: 1.5; }
 .ds-chz textarea { font: inherit; padding: 8px 10px; border: 1px solid var(--border); border-radius: var(--sa-r-s); background: var(--bg); color: var(--text); resize: vertical; }
+
+/* 14.12: точки отгрузки Ozon по складам и подпись к файлу поставки */
+.ds-dropwh { margin-top: 12px; padding-top: 10px; border-top: 1px solid var(--sa-line, rgba(0,0,0,.08)); }
+.ds-filetext { flex-basis: 100%; display: flex; flex-wrap: wrap; align-items: flex-start; gap: 8px; margin-top: 8px; min-width: 0; }
+.ds-filetext pre { flex-basis: 100%; margin: 0; padding: 10px 12px; border-radius: 8px; background: var(--sa-soft, rgba(0,0,0,.04));
+  font-family: inherit; font-size: var(--sa-small); white-space: pre-wrap; overflow-wrap: anywhere; }

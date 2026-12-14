@@ -4,9 +4,10 @@
  * Запуск: npx tsx scripts/check-distribution.ts
  */
 import {
-  DEFAULT_DIST_SETTINGS, allocateReceipts, cleanLines, distribute, fboAllowed, moveCost, whRate, zoneOfOzonCluster, zoneOfWbRegion,
+  DEFAULT_DIST_SETTINGS, allocateReceipts, cleanLines, distribute, fboAllowed, moveCost, OZ_DROPOFF_DEFAULT, ozonFboSources, whRate, zoneOfOzonCluster, zoneOfWbRegion,
   type ArticleInput, type WhName,
 } from '../shared/distribution';
+import { makeXlsx } from '../api/_lib/xlsxMini';
 
 let fails = 0;
 const check = (name: string, got: unknown, want: unknown) => {
@@ -77,8 +78,16 @@ check('Ozon FBO только из Подольска', distribute([{ ...light, f
 check('Честный знак — только FBO', fboAllowed({ weightKg: 25, cost: 60_000, chz: true }, S, 'fbs').ok, true);
 const chz = { ...light, art: 'C', chz: true, fbs: fbs({ 'ФФ Подольск': 0, 'Склад Уфа': 200, 'ФФ СПБ': 7 }) };
 const r5 = distribute([chz], S, {});
-const chzMove = r5.proposals.find(p => p.kind === 'move');
-check('ЧЗ: из Склада Уфа в Подольск под FBO', chzMove ? [chzMove.from, chzMove.to, chzMove.qty] : null, ['Склад Уфа', 'ФФ Подольск', 53]);
+const chzOz = r5.proposals.find(p => p.kind === 'ozon-fbo');
+check('ЧЗ: Подольск пуст — поставка Ozon прямо со «Склада Уфа»', chzOz ? [chzOz.from, chzOz.qty] : null, ['Склад Уфа', 53]);
+check('ЧЗ: Ozon закрыт Уфой — в Подольск не везём', r5.proposals.filter(p => p.kind === 'move').length, 0);
+// ЧЗ со спросом WB (Центр 2/день → 42): WB уходит только из Подольска — везём из Уфы, но после поставки Ozon.
+const chzWb = distribute([{ ...chz, wb: { regions: { 'Центр': { o30: 60, o7: 14 } }, fbo: 0, going: 0 } }], S, {});
+const chzMv = chzWb.proposals.find(p => p.kind === 'move');
+check('ЧЗ + WB: из Уфы в Подольск под WB', chzMv ? [chzMv.from, chzMv.to, chzMv.qty] : null, ['Склад Уфа', 'ФФ Подольск', 42]);
+check('ЧЗ + WB: поставка Ozon из Уфы не урезана', chzWb.proposals.find(p => p.kind === 'ozon-fbo')?.qty, 53);
+check('Ozon: восточный кластер — сначала «Склад Уфа»', [ozonFboSources('Казань')[0], ozonFboSources('Москва, МО и Дальние регионы')[0]], ['Склад Уфа', 'ФФ Подольск']);
+check('точки отгрузки Ozon по истории', [OZ_DROPOFF_DEFAULT['ФФ Подольск']?.name, OZ_DROPOFF_DEFAULT['Склад Уфа']?.name], ['МО_ЩЕРБИНКА_ХАБ', 'УФА_РФЦ_КРОССДОКИНГ']);
 check('ЧЗ: не везём на свои склады под FBS', r5.proposals.filter(p => p.kind === 'move' && p.to !== 'ФФ Подольск').length, 0);
 check('ЧЗ: остаток на FBS-складе — предупреждение', r5.warnings.some(w => /Честный знак: на «ФФ СПБ»/.test(w)), true);
 const chzPod = distribute([{ ...chz, fbs: fbs({ 'ФФ Подольск': 30 }) }], S, {});
@@ -106,6 +115,12 @@ check('приёмка: старая строка и чужой склад не �
 
 check('строки заявки: ноль выкинут', cleanLines([{ art: 'A', qty: 0 }, { art: 'B', qty: 3 }]), [{ art: 'B', qty: 3, barcode: '', name: '' }]);
 check('строки заявки: пусто — ошибка', cleanLines([]), 'в заявке нет товаров');
+
+// Файл поставки: zip-книга, текст экранирован, число — числом.
+const xl = makeXlsx('Поставка', [['Баркод', 'Кол-во'], ['204', 12], ['A & <B>', null]]);
+const xs = xl.toString('latin1');
+check('xlsx: zip с листом', [xl.subarray(0, 2).toString(), xs.includes('xl/worksheets/sheet1.xml')], ['PK', true]);
+check('xlsx: экранирование и число', [xl.includes(Buffer.from('A &amp; &lt;B&gt;')), xl.includes(Buffer.from('<v>12</v>'))], [true, true]);
 
 if (fails) { console.error(`\nРаспределение: ошибок ${fails}`); process.exit(1); }
 console.log('\nРаспределение: в порядке.');

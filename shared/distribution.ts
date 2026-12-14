@@ -23,7 +23,8 @@
  *  4. Нехватка = цель − (лежит + уже едет). Излишек склада = лежит − его собственная цель.
  *  4а. Товары с Честным знаком (список в настройках) по FBS не продаём: КИЗы при FBS двигаем сами, при FBO —
  *      площадка. Такой товар всегда идёт на FBO целиком (свой склад не держит запас), весь остаток
- *      собираем в Подольске, откуда уходят поставки (владелец 13.12.2026).
+ *      собираем там, откуда уходят поставки: Ozon — Подольск и «Склад Уфа», WB — Подольск (владелец 13–14.12.2026).
+ *      Список совпадает с ZERO_FBS_STOCK_ARTICLES скрипта Baloo (FBS.gs) — там такие товары и так шлются по FBS нулём.
  *  4б. Товара нет в «Ценах» площадки (нет в каталоге или убран там в архив) — на этой площадке его не
  *      продаём: карточка ложная или для выкупов. Нет ни на одной — товар в расчёт не входит.
  *  5. Нехватки закрываем по срочности (меньше дней до нуля — раньше) из излишков складов в порядке
@@ -52,7 +53,9 @@ export const SERVE: Record<Mp, Record<Zone, WhName>> = {
 
 /** Откуда везём, по порядку предпочтения (ближе и дешевле — раньше). */
 export const SOURCES: Record<string, WhName[]> = {
-  'ozon-fbo': ['ФФ Подольск'],               // точка отгрузки Ozon (кросс-докинг) одна — у Подольска
+  // Поставки Ozon уходят с двух складов, у каждого своя точка отгрузки (OZ_DROPOFF_DEFAULT): восточные кластеры —
+  // сначала «Склад Уфа», остальные — сначала Подольск (владелец 14.12.2026). Порядок по кластеру — ozonFboSources().
+  'ozon-fbo': ['ФФ Подольск', 'Склад Уфа'],
   'wb-fbo': ['ФФ Подольск'],                // слоты WB ловим на СЦ Подольск / Чехов / Домодедово
   // Перемещения — только из «Склад Уфа» и «ФФ Подольск»: в таблице «Склад» только у этих листов есть столбцы
   // отгрузки на другие склады (у «ФФ Уфа» и «ФФ СПБ» остаток считает лишь WB / Ozon / прочее — проверено 13.12).
@@ -60,6 +63,22 @@ export const SOURCES: Record<string, WhName[]> = {
   'ФФ Уфа': ['Склад Уфа', 'ФФ Подольск'],
   'Склад Уфа': ['ФФ Подольск'],
   'ФФ Подольск': ['Склад Уфа'],
+};
+
+/** Откуда везти поставку Ozon в кластер: ближний склад первым. */
+export function ozonFboSources(cluster: string): WhName[] {
+  return zoneOfOzonCluster(cluster) === 'east' ? ['Склад Уфа', 'ФФ Подольск'] : ['ФФ Подольск', 'Склад Уфа'];
+}
+
+export type Dropoff = { id: number; type: string; name: string };
+/**
+ * Точки отгрузки Ozon (кросс-докинг) по своему складу — по истории заявок Ozon (v3/supply-order, 14.12.2026):
+ * Подольск возит в Щербинку (с 08.10), «Склад Уфа» — в Уфу/Благовещенск (468 заявок с 09.2025).
+ * Можно поменять в «Настройках» вкладки.
+ */
+export const OZ_DROPOFF_DEFAULT: Partial<Record<WhName, Dropoff>> = {
+  'ФФ Подольск': { id: 22190776129000, type: 'SORTING_CENTER', name: 'МО_ЩЕРБИНКА_ХАБ' },
+  'Склад Уфа': { id: 1020001836368000, type: 'SORTING_CENTER', name: 'УФА_РФЦ_КРОССДОКИНГ' },
 };
 
 // ─── Перевозка между складами: Magic Trans ──────────────────────────────────
@@ -241,7 +260,7 @@ export function whRate(a: ArticleInput, wh: WhName): number {
   return r;
 }
 
-type Need = { kind: ProposalKind; mp: Mp | null; to: string; macro: number | null; art: string; need: number; daysLeft: number; rate: number; sources: WhName[] };
+type Need = { kind: ProposalKind; mp: Mp | null; to: string; macro: number | null; art: string; need: number; daysLeft: number; rate: number; sources: WhName[]; late?: boolean };
 
 export function distribute(input: ArticleInput[], s: DistSettings, modes: Record<string, ItemMode>, at = new Date().toISOString()): DistResult {
   const needs: Need[] = [];
@@ -261,7 +280,7 @@ export function distribute(input: ArticleInput[], s: DistSettings, modes: Record
     const ozRate = act.ozon ? Object.values(a.ozon.clusters).reduce((x, d) => x + rateOf(d), 0) : 0;
     const wbRate = act.wb ? Object.values(a.wb.regions).reduce((x, d) => x + rateOf(d), 0) : 0;
     items.push({ art: a.art, name: a.name, fbo: allow.ok, why: allow.why, mode, rate: { ozon: r1(ozRate), wb: r1(wbRate) }, chz: !!a.chz, active: act });
-    let fboNeed = 0;
+    let ozNeed = 0, wbNeed = 0;
 
     if (allow.ok) {
       if (act.ozon) for (const [cluster, d] of Object.entries(a.ozon.clusters)) {
@@ -269,24 +288,26 @@ export function distribute(input: ArticleInput[], s: DistSettings, modes: Record
         const rate = rateOf(d);
         const have = d.fbo + d.going;
         const need = Math.ceil(rate * s.coverDays - have);
-        if (need >= s.minLineQty) { fboNeed += need; needs.push({ kind: 'ozon-fbo', mp: 'ozon', to: cluster, macro: d.macro, art: a.art, need, daysLeft: days(have, rate), rate, sources: SOURCES['ozon-fbo'] }); }
+        if (need >= s.minLineQty) { ozNeed += need; needs.push({ kind: 'ozon-fbo', mp: 'ozon', to: cluster, macro: d.macro, art: a.art, need, daysLeft: days(have, rate), rate, sources: ozonFboSources(cluster) }); }
       }
       if (wbRate > 0) {
         const have = a.wb.fbo + a.wb.going;
         const need = Math.ceil(wbRate * s.coverDays - have);
-        if (need >= s.minLineQty) { fboNeed += need; needs.push({ kind: 'wb-fbo', mp: 'wb', to: 'WB', macro: null, art: a.art, need, daysLeft: days(have, wbRate), rate: wbRate, sources: SOURCES['wb-fbo'] }); }
+        if (need >= s.minLineQty) { wbNeed += need; needs.push({ kind: 'wb-fbo', mp: 'wb', to: 'WB', macro: null, art: a.art, need, daysLeft: days(have, wbRate), rate: wbRate, sources: SOURCES['wb-fbo'] }); }
       }
     }
-    // Честный знак: свой склад запаса не держит, весь товар — в Подольск, откуда уходят поставки на FBO.
+    // Честный знак: свой склад запаса не держит. Поставки Ozon уходят из Подольска и «Склада Уфа», WB — из Подольска;
+    // чего Подольску не хватит (WB плюс то, что не закроет Уфа по Ozon), везём из Уфы — после всех поставок (late).
     if (a.chz) {
+      const ufa = Math.max(0, a.fbs['Склад Уфа']?.stock ?? 0);
       for (const wh of WH_NAMES) {
         const { stock, way } = a.fbs[wh] ?? { stock: 0, way: 0 };
         surplus.set(`${wh}|${a.art}`, Math.max(0, stock));
         if (wh === 'ФФ Подольск') {
-          const need = fboNeed - stock - way;
+          const need = wbNeed + Math.max(0, ozNeed - ufa) - stock - way;
           const rate = ozRate + wbRate;
-          if (need >= s.minLineQty) needs.push({ kind: 'move', mp: null, to: wh, macro: null, art: a.art, need, daysLeft: days(stock + way, rate), rate, sources: SOURCES[wh] });
-        } else if (stock > 0) chzOnFbs.set(wh, (chzOnFbs.get(wh) ?? 0) + stock);
+          if (need >= s.minLineQty) needs.push({ kind: 'move', mp: null, to: wh, macro: null, art: a.art, need, daysLeft: days(stock + way, rate), rate, sources: SOURCES[wh], late: true });
+        } else if (wh !== 'Склад Уфа' && stock > 0) chzOnFbs.set(wh, (chzOnFbs.get(wh) ?? 0) + stock);
       }
       continue;
     }
@@ -303,7 +324,7 @@ export function distribute(input: ArticleInput[], s: DistSettings, modes: Record
   }
 
   // Срочные — первыми; при равенстве — где спрос больше.
-  needs.sort((x, y) => x.daysLeft - y.daysLeft || y.rate - x.rate);
+  needs.sort((x, y) => Number(!!x.late) - Number(!!y.late) || x.daysLeft - y.daysLeft || y.rate - x.rate);
   const props = new Map<string, Proposal>();
   const shortages: Shortage[] = [];
   for (const n of needs) {
@@ -343,7 +364,7 @@ export function distribute(input: ArticleInput[], s: DistSettings, modes: Record
     .sort((x, y) => Number(x.small) - Number(y.small) || x.minDays - y.minDays || y.qty - x.qty);
 
   if (inactive) warnings.push(`${inactive} товаров нет в «Ценах» ни на одной площадке (архив, выкупы, ложные карточки) — в расчёт не входят.`);
-  for (const [wh, q] of chzOnFbs) warnings.push(`Честный знак: на «${wh}» лежит ${q} шт. — по FBS такие товары не продаём; перевезите в Подольск и отправьте на FBO.`);
+  for (const [wh, q] of chzOnFbs) warnings.push(`Честный знак: на «${wh}» лежит ${q} шт. — по FBS такие товары не продаём, а поставки отсюда не уходят; перевезите в Подольск и отправьте на FBO.`);
   if (noWeight) warnings.push(`У ${noWeight} товаров в таблице «Склад» не указан вес — на FBO их не предлагаю, пока вес не появится (или отметьте «можно FBO»).`);
   return { at, settings: s, proposals, shortages: shortages.sort((x, y) => x.daysLeft - y.daysLeft), items, warnings };
 }
@@ -378,7 +399,8 @@ export const REQ_STATUS_LABEL: Record<ReqStatus, string> = {
 };
 
 /** Товары с Честным знаком по умолчанию (владелец 13.12.2026): детские световые доски и светильник «Соты». Список правится в настройках. */
-export const DEFAULT_CHZ = ['BOARD-JSK-X04', 'BOARD-JSK-X08', 'BOARD-30*40-JS-03', 'LIGHTS-HONEY-HZ006-12', 'СВЕТИЛЬНИК-RGB'];
+/** = ZERO_FBS_STOCK_ARTICLES в FBS.gs Baloo (BOARD-30*40-JS-03 владелец вернул на FBS 18.11.2026). */
+export const DEFAULT_CHZ = ['BOARD-JSK-X04', 'BOARD-JSK-X08', 'LIGHTS-HONEY-HZ006-12'];
 
 /**
  * Приёмка перемещений по «Приемке» таблицы «Склад»: строки «Поставка» без цены на складе-получателе,

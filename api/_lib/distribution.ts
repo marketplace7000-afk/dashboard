@@ -21,7 +21,8 @@
  *   POST /api/fbo/dist/mode            → { art, mode: 'fbs'|'fbo'|'auto' }
  *   POST /api/fbo/dist/request         → { key, lines, mode: 'slot'|'noslot', params }
  *   POST /api/fbo/dist/request/:id     → { cmd: 'cancel'|'retry'|'shipped'|'sheet'|'close' }
- *   POST /api/fbo/dist/dropoff         → { search } / { pick: {id, type, name} } — точка отгрузки Ozon
+ *   POST /api/fbo/dist/dropoff         → { search } / { wh, pick: {id, type, name} } — точка отгрузки Ozon своего склада
+ *   POST /api/fbo/dist/file/:id        → { name, b64, text } — файл поставки для склада (Excel) и подпись к нему
  */
 import { mkdirSync } from 'node:fs';
 import { join } from 'node:path';
@@ -38,8 +39,10 @@ import {
   type ArticleInput, type DistResult, type DistSettings, type ItemMode, type Proposal, type ReqMode, type ReqParams, type ReqStatus, type WhName,
 } from '../../shared/distribution';
 import { TS_DEFAULT_POINTS } from '../../shared/timeslots';
-import { allocateReceipts, DEFAULT_CHZ } from '../../shared/distribution';
+import { allocateReceipts, DEFAULT_CHZ, OZ_DROPOFF_DEFAULT, type Dropoff } from '../../shared/distribution';
 import { getUiState } from './uiState';
+import { cacheGet, makeUpstreamCacheKey } from './cache';
+import { makeXlsx } from './xlsxMini';
 
 let DatabaseSync: any = null;
 try { DatabaseSync = require('node:sqlite').DatabaseSync; } catch { DatabaseSync = null; }
@@ -330,7 +333,7 @@ export async function createRequest(b: any, who: string): Promise<ReqView | stri
     const n = (ddb().prepare("SELECT COUNT(*) AS n FROM dist_req WHERE mp = 'ozon' AND mode = 'slot' AND status IN ('queued', 'creating', 'hunting')").get() as any).n;
     if (n >= OZ_MAX_HUNTING) return `уже ${n} заявок Ozon ищут слот — больше ${OZ_MAX_HUNTING} одновременно нельзя (лимит Ozon на черновики). Дождитесь или отмените одну.`;
   }
-  if (p.kind === 'ozon-fbo' && !kv('ozon.dropoff')) return 'не выбрана точка отгрузки Ozon — выберите её в настройках вкладки';
+  if (p.kind === 'ozon-fbo' && !getDropoffs()[p.from]) return `не выбрана точка отгрузки Ozon для «${p.from}» — выберите её в настройках вкладки`;
   const status: ReqStatus = p.kind === 'move' ? 'sent' : 'queued';
   const r = ddb().prepare(`INSERT INTO dist_req (kind, mp, src, dst, macro, lines, mode, params, status, note, created_by, created_at, updated_at)
     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(
@@ -542,8 +545,8 @@ async function ozDraft(r: any, ext: any): Promise<{ draftId: number; whId: numbe
   const skus = await ozSkus(lines.map(l => l.art));
   const miss = lines.filter(l => !skus.has(l.art.toUpperCase())).map(l => l.art);
   if (miss.length) return `у Ozon нет карточки (SKU) для: ${miss.join(', ')}`;
-  const drop = JSON.parse(kv('ozon.dropoff') ?? 'null');
-  if (!drop?.id) return 'не выбрана точка отгрузки Ozon';
+  const drop = getDropoffs()[r.src];
+  if (!drop?.id) return `не выбрана точка отгрузки Ozon для «${r.src}»`;
   const c = await oz('v1/draft/crossdock/create', {
     cluster_info: { items: lines.map(l => ({ sku: skus.get(l.art.toUpperCase()), quantity: l.qty })), macrolocal_cluster_id: r.macro },
     deletion_sku_mode: 'PARTIAL',
@@ -640,6 +643,95 @@ export async function ozonTick(): Promise<void> {
       }
     }
   } finally { ozRunning = false; }
+}
+
+/** Точки отгрузки Ozon по своим складам: выбор в настройках поверх истории заявок (OZ_DROPOFF_DEFAULT). */
+export function getDropoffs(): Record<string, Dropoff> {
+  const out: Record<string, Dropoff> = { ...OZ_DROPOFF_DEFAULT } as Record<string, Dropoff>;
+  try {
+    const v = JSON.parse(kv('ozon.dropoff') ?? 'null');
+    if (v && typeof v === 'object') for (const [wh, d] of Object.entries(v as Record<string, any>)) if (d?.id) out[wh] = d;
+  } catch (e) { console.warn('[dist] точки отгрузки не прочитаны:', (e as Error).message); }
+  return out;
+}
+
+// ─── Файлы поставок для складов (формат владельца 14.12.2026) ───────────────
+const ddmm = (iso: string) => `${iso.slice(8, 10)}.${iso.slice(5, 7)}.${iso.slice(0, 4)}`;
+
+/** Карточки WB из кэша каталога (его раз в 12 ч обновляет cron.ts): предмет, бренд, размер и цвет по баркоду и артикулу. */
+async function wbCardInfo(): Promise<{ byBarcode: Map<string, any>; byArt: Map<string, any> }> {
+  const body = JSON.stringify({ settings: { cursor: { limit: 100 }, filter: { withPhoto: -1 } } });
+  const c = await cacheGet<{ text: string }>(makeUpstreamCacheKey('wb:content', 'POST', 'content/v2/get/cards/list', '', body));
+  const byBarcode = new Map<string, any>(), byArt = new Map<string, any>();
+  let cards: any[] = [];
+  try { cards = JSON.parse(c?.data?.text ?? '{}').cards ?? []; } catch (e) { console.warn('[dist] каталог WB в кэше не читается:', (e as Error).message); }
+  for (const k of cards) {
+    const color = (k.characteristics ?? []).find((x: any) => /^цвет/i.test(String(x?.name ?? '')))?.value;
+    const base = { subject: String(k.subjectName ?? ''), brand: String(k.brand ?? ''), color: Array.isArray(color) ? color.join(', ') : String(color ?? '') };
+    byArt.set(String(k.vendorCode ?? '').toUpperCase(), { ...base, size: k.sizes?.length === 1 ? String(k.sizes[0].techSize ?? '') : '' });
+    for (const s of (k.sizes ?? [])) for (const b of (s.skus ?? [])) byBarcode.set(String(b), { ...base, size: String(s.techSize ?? '') });
+  }
+  return { byBarcode, byArt };
+}
+
+export async function supplyFile(id: number): Promise<{ name: string; b64: string; text: string } | string> {
+  const r = getReq(id);
+  if (!r) return 'заявка не найдена';
+  if (r.kind === 'move') return 'для перемещений файл не нужен — склад работает по «Отгрузке» таблицы';
+  const lines: { art: string; qty: number; barcode: string; name: string }[] = JSON.parse(r.lines);
+  const ext = JSON.parse(r.ext || '{}');
+  let date = '', where = '', until = '', number = '';
+
+  if (r.kind === 'wb-fbo') {
+    const h = ext.huntId ? (await import('./timeslots')).getHunt(Number(ext.huntId)) : null;
+    if (h?.result) { date = h.result.date; where = h.result.point; number = h.result.supplyNumber ?? ''; }
+    const info = await wbCardInfo();
+    const rows: (string | number)[][] = [['Баркод', 'Количество, шт', 'Предмет', 'Артикул поставщика', 'Бренд', 'Размер', 'Цвет']];
+    for (const l of lines) {
+      const k = info.byBarcode.get(String(l.barcode)) ?? info.byArt.get(l.art.toUpperCase()) ?? {};
+      rows.push([String(l.barcode ?? ''), l.qty, k.subject ?? '', l.art, k.brand ?? '', k.size ?? '', k.color ?? '']);
+    }
+    const d = /^\d{4}-\d{2}-\d{2}/.test(date) ? ddmm(date) : date;
+    const name = `Поставка на ${d || 'дату (слот ещё не выбран)'}${where ? ` — ${where}` : ''}.xlsx`.replace(/[\\/:*?"<>|]/g, ' ');
+    const text = [`Поставка WB${d ? ` на ${d}` : ''}${where ? `, склад ${where}` : ''}${number ? `, № ${number}` : ''}.`,
+      `Отгружает «${r.src}», ${lines.reduce((s, l) => s + l.qty, 0)} шт.`, d ? `Нужно отгрузить до ${d}.` : 'Дату пришлю, как только будет слот.'].join('\n');
+    return { name, b64: makeXlsx('Поставка', rows, [16, 14, 22, 24, 14, 10, 14]).toString('base64'), text };
+  }
+
+  // Ozon: номер заявки и склад хранения — из Ozon, объём — из характеристик товара (мм → литры).
+  if (ext.orderId) {
+    try {
+      const g = await oz('v3/supply-order/get', { order_ids: [Number(ext.orderId)] });
+      const o = g.orders?.[0];
+      number = String(o?.order_number ?? ext.orderId);
+      where = String(o?.supplies?.[0]?.storage_warehouse?.name ?? ext.whName ?? '');
+    } catch (e) { console.warn('[dist] заявка Ozon для файла:', (e as Error).message); number = String(ext.orderId); }
+  }
+  where ||= String(ext.whName ?? r.dst);
+  if (ext.slot?.from) { date = String(ext.slot.from).slice(0, 10); until = String(ext.slot.from).slice(11, 16); }
+  const skus = await ozSkus(lines.map(l => l.art));
+  const vol = new Map<string, number>();
+  try {
+    const a = await oz('v4/product/info/attributes', { filter: { offer_id: lines.map(l => l.art), visibility: 'ALL' }, limit: 100 });
+    for (const p of (a.result ?? [])) {
+      const u = String(p.dimension_unit ?? 'mm');
+      const k = u === 'cm' ? 1e3 : u === 'in' ? 61.024 : 1e6;   // куб. единиц в литре
+      const v = (Number(p.depth) || 0) * (Number(p.width) || 0) * (Number(p.height) || 0) / k;
+      if (v > 0) vol.set(String(p.offer_id).toUpperCase(), v);
+    }
+  } catch (e) { console.warn('[dist] размеры товаров Ozon для файла:', (e as Error).message); }
+  const rows: (string | number | null)[][] = [['Номер поставки', 'Склад хранения', 'Ozon ID', 'Артикул', 'Наименование товара', 'В поставке (шт)', 'Объём (л)']];
+  for (const l of lines) {
+    const v = vol.get(l.art.toUpperCase());
+    rows.push([number || 'ещё не создана', where, skus.get(l.art.toUpperCase()) ?? '', l.art, l.name, l.qty, v ? Math.round(v * l.qty * 100) / 100 : null]);
+  }
+  const d = date ? ddmm(date) : '';
+  const name = `Поставка на ${d || 'дату (слот ещё не выбран)'} — Ozon ${where}.xlsx`.replace(/[\\/:*?"<>|]/g, ' ');
+  const drop = getDropoffs()[r.src];
+  const text = [`Поставка Ozon${d ? ` на ${d}` : ''}, склад ${where}${number ? `, № ${number}` : ''}.`,
+    `Отгружает «${r.src}», ${lines.reduce((s, l) => s + l.qty, 0)} шт.${drop ? ` Везти на точку отгрузки ${drop.name}.` : ''}`,
+    d ? `Нужно отгрузить ${d}${until ? ` к ${until}` : ''}.` : 'Дату пришлю, как только будет слот.'].join('\n');
+  return { name, b64: makeXlsx('Поставка', rows, [18, 26, 14, 24, 48, 16, 12]).toString('base64'), text };
 }
 
 async function dropoffSearch(q: string): Promise<{ id: number; type: string; name: string; address: string }[]> {
@@ -750,7 +842,7 @@ export async function handleDistribution(req: VercelRequest, res: VercelResponse
       if (!aiRunning && (!ai || ai.fboAt !== b.fboAt) && (!ai || now() - ai.at > 6 * 3600_000)) void runAi(b);
       res.status(200).json({
         ok: true, result: b.result, failed: b.failed, fboAt: b.fboAt, builtAt: b.builtAt,
-        ai, aiRunning: !!aiRunning, requests: listRequests(), dropoff: JSON.parse(kv('ozon.dropoff') ?? 'null'), chz: getChz(),
+        ai, aiRunning: !!aiRunning, requests: listRequests(), dropoffs: getDropoffs(), chz: getChz(),
       });
       return;
     }
@@ -779,6 +871,11 @@ export async function handleDistribution(req: VercelRequest, res: VercelResponse
       if (typeof r === 'string') { res.status(400).json({ ok: false, error: r }); return; }
       res.status(200).json({ ok: true, request: r }); return;
     }
+    if (what === 'file' && rest[1]) {
+      const f = await supplyFile(Number(rest[1]));
+      if (typeof f === 'string') { res.status(400).json({ ok: false, error: f }); return; }
+      res.status(200).json({ ok: true, ...f }); return;
+    }
     if (what === 'request' && rest[1]) {
       const r = await commandRequest(Number(rest[1]), String(b.cmd ?? ''), who);
       if (typeof r === 'string') { res.status(400).json({ ok: false, error: r }); return; }
@@ -786,8 +883,13 @@ export async function handleDistribution(req: VercelRequest, res: VercelResponse
     }
     if (what === 'dropoff') {
       if (b.pick?.id) {
+        const wh = String(b.wh ?? '');
+        if (!['ФФ Подольск', 'Склад Уфа'].includes(wh)) { res.status(400).json({ ok: false, error: 'поставки Ozon уходят только из «ФФ Подольск» и «Склад Уфа»' }); return; }
         const pick = { id: Number(b.pick.id), type: String(b.pick.type ?? ''), name: String(b.pick.name ?? '').slice(0, 200) };
-        setKv('ozon.dropoff', JSON.stringify(pick)); res.status(200).json({ ok: true, dropoff: pick }); return;
+        let all: Record<string, Dropoff> = {};
+        try { const v = JSON.parse(kv('ozon.dropoff') ?? '{}'); if (v && !v.id) all = v; } catch (e) { console.warn('[dist] старые точки отгрузки:', (e as Error).message); }
+        all[wh] = pick;
+        setKv('ozon.dropoff', JSON.stringify(all)); res.status(200).json({ ok: true, dropoffs: getDropoffs() }); return;
       }
       const q = String(b.search ?? '').trim();
       if (q.length < 4) { res.status(400).json({ ok: false, error: 'введите не меньше 4 букв' }); return; }

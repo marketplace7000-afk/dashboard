@@ -33,7 +33,7 @@ import { getFbo } from './fboStocks';
 import { getStockSheet } from './stockSheet';
 import { readProductInfo } from './purchase';
 import { purchaseKey } from '../../shared/purchase';
-import { buildOzon, buildWb, returnsInWay, RETURN_GOOD, type FboBundle } from '../../src/utils/fboModel';
+import { buildOzon, buildWb, type FboBundle } from '../../src/utils/fboModel';
 import { gate, note, GatewayBusy } from './gateway';
 import { callAnthropic } from './anthropic';
 import {
@@ -159,17 +159,6 @@ export async function collectInputs(D: FboBundle, failed: string[]): Promise<Art
     if (s.status.kind === 'done' || s.status.inStock) continue;
     for (const i of s.items) cl(get(i.art), s.cluster).going += i.q;
   }
-  // Возвраты покупателей в пути (14.12.2026, владелец: возвратов ~20 %, брака 1–3 %): вернутся на склад
-  // площадки — считаем как «едет», за вычетом брака. Что едет к нам — склад заранее не известен, только в сноске.
-  let retWb = 0, retOz = 0, retUs = 0;
-  for (const [art, r] of returnsInWay(D)) {
-    const a = get(art);
-    if (r.wb > 0) { a.wb.ret = (a.wb.ret ?? 0) + r.wb * RETURN_GOOD; retWb += r.wb; }
-    for (const [c, q] of Object.entries(r.ozon)) { const x = cl(a, c); x.ret = (x.ret ?? 0) + q * RETURN_GOOD; retOz += q; }
-    if (r.toUs > 0) { a.retToUs = (a.retToUs ?? 0) + r.toUs * RETURN_GOOD; retUs += r.toUs; }
-  }
-  if (!D.ozReturns) failed.push('возвраты покупателей Ozon в пути ещё не собраны — учтём со следующего снимка «Остатков»');
-  if (retWb + retOz + retUs > 0) failed.push(`учтены возвраты покупателей в пути: на склады WB ${retWb} шт., на склады Ozon ${retOz} шт., к нам ${retUs} шт. (брак ${Math.round((1 - RETURN_GOOD) * 100)} % не считаем)`);
   for (const o of wb.orders) { const a = get(o.art); const r = (a.wb.regions[o.key] ??= { o30: 0, o7: 0 }); r.o30 += o.q; if (o.w7) r.o7 += o.q; }
   for (const r of wb.stock) get(r.art).wb.fbo += r.q;
   for (const s of wb.supplies) {

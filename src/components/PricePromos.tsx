@@ -8,9 +8,9 @@
  * подставляет цену входа в плановую, и весь расчёт строки пересчитывается.
  * Правила площадок — shared/promos.ts; данные — сборщик api/_lib/promoCatalog.ts.
  */
-import { useState } from 'react';
-import { planPromos, promoLive, type Promo, type PromoCatalog, type PromoMp, type PromoPlanRow } from '../../shared/promos';
-import { apiPost } from '../api/http';
+import { Fragment, useState } from 'react';
+import { boostAt, planPromos, promoLive, type Promo, type PromoCatalog, type PromoMp, type PromoPlanRow } from '../../shared/promos';
+import { apiPost, errText } from '../api/http';
 import { promosRes } from '../api/pricingResources';
 import { fmt } from './usePricingPrefs';
 
@@ -57,18 +57,40 @@ function Status({ r }: { r: PromoPlanRow }) {
   return <span className="muted">снизить на {fmt(r.gap)}</span>;
 }
 
+type Act = { promoId?: string; action: 'add' | 'price' | 'remove'; price: string; step: 'edit' | 'confirm' | 'sending' };
+
+/** Отправить действие на сервер (после «Точно?»). */
+async function sendAct(body: Record<string, unknown>): Promise<{ ok: boolean; text: string }> {
+  try {
+    const { data } = await apiPost<{ ok: boolean; text: string }>('/api/promos/act', body);
+    return data;
+  } catch (e) {
+    return { ok: false, text: `Не отправлено: ${errText(e)}` };
+  }
+}
+
 /**
  * Блок в раскрытой строке.
  * price — плановая цена продавца (поле «Цена продажи», с ручной правкой);
  * profitAt — прибыль при другой цене тем же расчётом строки (null — нет себестоимости);
  * onTry — подставить цену в поле «Цена продажи».
  */
-export function PromoPanel({ mp, data, id, price, edited, profitAt, onTry }: {
-  mp: PromoMp; data: PromoCatalog | null | undefined; id: string; price: number; edited: boolean;
+export function PromoPanel({ mp, data, id, article, price, cabinetPrice, edited, profitAt, onTry }: {
+  mp: PromoMp; data: PromoCatalog | null | undefined; id: string; article: string; price: number; edited: boolean;
+  /** Настоящая цена в кабинете (без примерки) — для вопроса «изменить с … на …». */
+  cabinetPrice?: number;
   profitAt: (price: number) => { profit: number; margin: number } | null;
   onTry: (price: number) => void;
 }) {
   const [msg, setMsg] = useState('');
+  const [act, setAct] = useState<Act | null>(null);
+  const [done, setDone] = useState<{ ok: boolean; text: string } | null>(null);
+  const run = async (a: Act) => {
+    setAct({ ...a, step: 'sending' });
+    const r = await sendAct({ mp, action: a.action, id, promoId: a.promoId, price: Number(a.price) || undefined, article });
+    setDone(r); setAct(null);
+    if (r.ok) void promosRes.refresh();
+  };
   const s = side(data, mp);
   const refresh = async () => {
     try {
@@ -124,7 +146,8 @@ export function PromoPanel({ mp, data, id, price, edited, profitAt, onTry }: {
                 const live = promoLive(r.promo);
                 const pf = it.entryPrice != null ? profitAt(it.entryPrice) : null;
                 return (
-                  <tr key={r.promo.id}>
+                  <Fragment key={r.promo.id}>
+                  <tr>
                     <td style={{ minWidth: 0, overflowWrap: 'anywhere' }}>
                       <div style={{ fontWeight: 600 }}>{r.promo.title}</div>
                       <div className="muted" style={{ fontSize: 'var(--sa-small, 15px)' }}>
@@ -148,11 +171,33 @@ export function PromoPanel({ mp, data, id, price, edited, profitAt, onTry }: {
                       {pf ? <span style={{ color: pf.profit >= 0 ? 'var(--good)' : 'var(--bad)' }}>{fmt(Math.round(pf.profit))} · {pf.margin.toFixed(0)}%</span> : <span className="muted">—</span>}
                     </td>
                     <td style={{ whiteSpace: 'nowrap' }}>
-                      {it.entryPrice != null && Math.round(it.entryPrice) !== Math.round(price) && (
-                        <button className="btn btn-sm" title="Подставить цену входа в поле «Цена продажи» и пересчитать прибыль и акции" onClick={() => onTry(Math.floor(it.entryPrice!))}>Примерить</button>
-                      )}
+                      <div className="row" style={{ gap: 6, justifyContent: 'flex-end' }}>
+                        {it.entryPrice != null && Math.round(it.entryPrice) !== Math.round(price) && (
+                          <button className="btn btn-sm" title="Подставить цену входа в поле «Цена продажи» и пересчитать прибыль и акции (в кабинете ничего не меняется)" onClick={() => onTry(Math.floor(it.entryPrice!))}>Примерить</button>
+                        )}
+                        {!r.inNow && it.entryPrice != null && (mp === 'ozon' || r.promo.itemsKnown) && (
+                          <button className="btn btn-sm btn-primary" title={mp === 'ozon' ? 'Добавить товар в акцию по выбранной цене — в кабинете Ozon' : 'Добавить товар в акцию — WB поставит цену входа'}
+                            onClick={() => { setDone(null); setAct({ promoId: r.promo.id, action: 'add', price: String(Math.floor(Math.min(price, it.entryPrice!))), step: mp === 'wb' ? 'confirm' : 'edit' }); }}>Добавить</button>
+                        )}
+                        {r.inNow && mp === 'ozon' && (
+                          <>
+                            <button className="btn btn-sm" title="Изменить цену товара в этой акции — в кабинете Ozon"
+                              onClick={() => { setDone(null); setAct({ promoId: r.promo.id, action: 'price', price: String(Math.floor(Math.min(price, it.entryPrice ?? price))), step: 'edit' }); }}>Цена</button>
+                            <button className="btn btn-sm" title="Убрать товар из этой акции — в кабинете Ozon"
+                              onClick={() => { setDone(null); setAct({ promoId: r.promo.id, action: 'remove', price: '', step: 'confirm' }); }}>Убрать</button>
+                          </>
+                        )}
+                      </div>
                     </td>
                   </tr>
+                  {act && act.promoId === r.promo.id && (
+                    <tr>
+                      <td colSpan={6} style={{ background: 'var(--bg-2, #f4f4f5)' }}>
+                        <ActForm mp={mp} act={act} setAct={setAct} run={run} article={article} promo={r.promo} entry={it.entryPrice} item={it} profitAt={profitAt} />
+                      </td>
+                    </tr>
+                  )}
+                  </Fragment>
                 );
               })}
             </tbody>
@@ -174,6 +219,19 @@ export function PromoPanel({ mp, data, id, price, edited, profitAt, onTry }: {
         </div>
       )}
 
+      {mp === 'wb' && (
+        <div className="row" style={{ gap: 8, marginTop: 10, flexWrap: 'wrap', alignItems: 'center' }}>
+          <span style={{ fontSize: 17 }}>Цена в кабинете WB (со скидкой продавца) — например, чтобы войти в автоакцию:</span>
+          {act && !act.promoId
+            ? <ActForm mp={mp} act={act} setAct={setAct} run={run} article={article} profitAt={profitAt} current={cabinetPrice || price} planAt={(p) => planPromos(promos, s.items[id], p)} />
+            : <button className="btn btn-sm" onClick={() => { setDone(null); setAct({ action: 'price', price: String(Math.round(price)), step: 'edit' }); }}>Изменить цену на WB</button>}
+        </div>
+      )}
+
+      {done && (
+        <div style={{ marginTop: 8, fontSize: 17, fontWeight: 600, color: done.ok ? 'var(--good)' : 'var(--bad)' }}>{done.ok ? '✓ ' : '✗ '}{done.text}</div>
+      )}
+
       <div className="row" style={{ gap: 10, marginTop: 8, flexWrap: 'wrap', alignItems: 'center' }}>
         <span className="muted" style={{ fontSize: 'var(--sa-small, 15px)' }}>
           Акции обновлены {updated} (раз в 3 часа){s.failed.length ? ` · не прочитано: ${s.failed.join('; ')} — показаны прошлые данные` : ''}
@@ -181,6 +239,65 @@ export function PromoPanel({ mp, data, id, price, edited, profitAt, onTry }: {
         <button className="btn btn-sm" onClick={refresh}>Обновить акции</button>
         {msg && <span className="muted" style={{ fontSize: 'var(--sa-small, 15px)' }}>{msg}</span>}
       </div>
+    </div>
+  );
+}
+
+/** Ввод цены → «ОК» → «Точно?» → отправка. */
+function ActForm({ mp, act, setAct, run, article, promo, entry, item, profitAt, current, planAt }: {
+  mp: PromoMp; act: Act; setAct: (a: Act | null) => void; run: (a: Act) => void; article: string;
+  promo?: Promo; entry?: number | null; item?: import('../../shared/promos').PromoItem;
+  profitAt: (price: number) => { profit: number; margin: number } | null; current?: number;
+  /** Смена цены WB действует на все акции сразу — показать, из каких товар выпадет и куда войдёт. */
+  planAt?: (price: number) => PromoPlanRow[];
+}) {
+  const p = Number(act.price);
+  const valid = act.action === 'remove' || (mp === 'wb' && act.action === 'add') || (p > 0 && (entry == null || p <= entry));
+  const pf = p > 0 ? profitAt(p) : null;
+  const boost = promo && item && p > 0 ? boostAt(promo, item, p) : null;
+  const where = promo ? `в акции «${promo.title}»` : 'на WB';
+  const question = act.action === 'remove'
+    ? `Точно убрать ${article} из акции «${promo?.title}»?`
+    : mp === 'wb' && act.action === 'add'
+      ? `Точно добавить ${article} в акцию «${promo?.title}»? WB сам поставит цену входа ${fmt(Math.round(entry ?? 0))}.`
+      : act.action === 'add'
+        ? `Точно добавить ${article} в акцию «${promo?.title}» по цене ${fmt(p)}?`
+        : promo
+          ? `Точно изменить цену ${article} ${where} на ${fmt(p)}?`
+          : `Точно изменить цену ${article} на WB с ${fmt(Math.round(current ?? 0))} на ${fmt(p)}?`;
+  const shownPf = mp === 'wb' && act.action === 'add' && entry ? profitAt(entry) : pf;
+  const plan = planAt && p > 0 ? planAt(p) : [];
+  const drops = plan.filter(r => r.inNow && r.fits === false).map(r => r.promo.title);
+  const gains = plan.filter(r => !r.inNow && r.fits).map(r => r.promo.title);
+  const steep = current != null && current > 0 && p > 0 && p < current * 0.5;
+  return (
+    <div className="row" style={{ gap: 8, flexWrap: 'wrap', alignItems: 'center', padding: '6px 0', fontSize: 17 }}>
+      {act.step === 'edit' && (
+        <>
+          <span>{act.action === 'add' ? 'Цена в акции' : 'Новая цена'}, ₽</span>
+          <input className="input" type="number" value={act.price} autoFocus style={{ width: 140 }}
+            onChange={(e) => setAct({ ...act, price: e.target.value })}
+            onKeyDown={(e) => { if (e.key === 'Enter' && valid) setAct({ ...act, step: 'confirm' }); }} />
+          {entry != null && p > entry && <span style={{ color: 'var(--bad)' }}>выше порога {fmt(Math.round(entry))} — в акцию не пройдёт</span>}
+          {boost != null && <span className="muted">бустинг {pct(boost)}</span>}
+          {pf && <span style={{ color: pf.profit >= 0 ? 'var(--good)' : 'var(--bad)' }}>прибыль {fmt(Math.round(pf.profit))} · {pf.margin.toFixed(0)}%</span>}
+          <button className="btn btn-sm btn-primary" disabled={!valid} onClick={() => setAct({ ...act, step: 'confirm' })}>ОК</button>
+          <button className="btn btn-sm" onClick={() => setAct(null)}>Отмена</button>
+        </>
+      )}
+      {act.step === 'confirm' && (
+        <>
+          <b>{question}</b>
+          {act.action !== 'remove' && shownPf && <span style={{ color: shownPf.profit >= 0 ? 'var(--good)' : 'var(--bad)' }}>Прибыль с продажи {fmt(Math.round(shownPf.profit))} ({shownPf.margin.toFixed(0)}%){shownPf.profit < 0 ? ' — в минус!' : ''}</span>}
+          {drops.length > 0 && <span style={{ color: 'var(--bad)' }}>Выпадет из акций: {drops.join(', ')}.</span>}
+          {gains.length > 0 && <span style={{ color: 'var(--good)' }}>Войдёт в: {gains.join(', ')}.</span>}
+          {steep && <span style={{ color: 'var(--warn)' }}>Цена снижается больше чем вдвое — WB может отправить товар в «карантин цены».</span>}
+          <span className="muted">Изменится сразу в кабинете {mp === 'ozon' ? 'Ozon' : 'WB'}.</span>
+          <button className="btn btn-sm btn-primary" onClick={() => run(act)}>Да, {act.action === 'remove' ? 'убрать' : act.action === 'add' ? 'добавить' : 'изменить'}</button>
+          <button className="btn btn-sm" onClick={() => setAct(null)}>Отмена</button>
+        </>
+      )}
+      {act.step === 'sending' && <span className="muted">Отправляю в кабинет {mp === 'ozon' ? 'Ozon' : 'WB'}…</span>}
     </div>
   );
 }

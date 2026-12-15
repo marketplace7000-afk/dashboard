@@ -54,7 +54,8 @@ const RULES: Rule[] = [
   // 15.12.2026 (диспетчер API): календарь акций WB — 10 запросов за 6 с на кабинет; держим половину (1,2 с).
   // Ходят «Цены → акции» (promoCatalog.ts) и «РНП действия» (rnpActions.ts) — теперь в одну очередь.
   { bucket: 'wb-calendar',       host: 'dp-calendar-api.wildberries.ru', intervalMs: 1_200 },
-  { bucket: 'wb-prices',         host: 'discounts-prices-api.wildberries.ru', intervalMs: 600 },
+  // 15.12.2026 (диспетчер API): 10 запросов за 6 с на ВСЕ методы «Цен и скидок» (чтение, загрузка цен, статус) — держим половину.
+  { bucket: 'wb-prices',         host: 'discounts-prices-api.wildberries.ru', intervalMs: 1_200 },
   // 30.11.2026: список еженедельных отчётов (выплаты WB в платёжный календарь) — лимит 1 запрос в минуту, своё ведро,
   // чтобы не ждать за sales-reports/detailed (диспетчер API 30.11).
   { bucket: 'wb-finance:list',   host: 'finance-api.wildberries.ru',     path: /^\/api\/finance\/v1\/sales-reports\/list/, intervalMs: 60_000 },
@@ -81,6 +82,8 @@ const RULES: Rule[] = [
   // Возвраты покупателей в пути для «Закупок» и «Распределения» (14.12.2026, диспетчер API): лимит не назван,
   // пробы — 429 «per second», когда кабинет выгружает кто-то ещё. Страницы — не чаще раза в 5 с.
   { bucket: 'oz:stocks',         host: 'api-seller.ozon.ru', path: /^\/v1\/analytics\/stocks/,                    intervalMs: 5_000 },
+  // 15.12.2026 (диспетчер API): добавить/убрать товар из акции Ozon — по кнопке менеджера, не чаще раза в 2 с.
+  { bucket: 'oz:actions-edit',   host: 'api-seller.ozon.ru', path: /^\/v1\/actions\/products\/(activate|deactivate)$/, intervalMs: 2_000 },
   // 15.12.2026 (диспетчер API): акции Ozon — список, кандидаты, участники. Лимит не назван — не чаще раза в секунду.
   // Заявки на скидку (v1/actions/discounts-task/*) сюда не попадают — у них свой опрос раз в 2 минуты.
   { bucket: 'oz:actions',        host: 'api-seller.ozon.ru', path: /^\/v1\/actions(\/(candidates|products))?$/, intervalMs: 1_000 },

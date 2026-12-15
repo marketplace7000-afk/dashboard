@@ -695,6 +695,19 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
     try {
       const pc = await import('./_lib/promoCatalog');
       if (req.method === 'POST' && rest[0] === 'refresh') return res.status(200).json({ ok: true, ...pc.requestPromosRefresh() });
+      // POST /api/promos/act — добавить в акцию / сменить цену / убрать (по кнопке человека после «Точно?»).
+      if (req.method === 'POST' && rest[0] === 'act') {
+        const b = typeof req.body === 'string' ? JSON.parse(req.body || '{}') : (req.body ?? {});
+        const mp = b.mp === 'wb' ? 'wb' : b.mp === 'ozon' ? 'ozon' : null;
+        const action = ['add', 'price', 'remove'].includes(b.action) ? b.action : null;
+        if (!mp || !action || !/^\d+$/.test(String(b.id ?? ''))) return res.status(400).json({ ok: false, text: 'неполный запрос' });
+        const pa = await import('./_lib/promoActions');
+        const u = authUser(req);
+        const r = await pa.promoAct({ mp, action, id: String(b.id), promoId: b.promoId ? String(b.promoId) : undefined, price: Number(b.price) || undefined },
+          u.name || u.login || 'владелец', b.article ? String(b.article).slice(0, 80) : undefined);
+        return res.status(200).json(r);
+      }
+      if (rest[0] === 'log') return res.status(200).json({ ok: true, items: await (await import('./_lib/promoActions')).promoActLog() });
       return res.status(200).json({ ok: true, ...(await pc.getPromoCatalog()) });
     } catch (e) {
       return res.status(500).json({ ok: false, error: String((e as Error)?.message ?? e).slice(0, 200) });

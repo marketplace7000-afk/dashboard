@@ -694,7 +694,7 @@ export function LiveWbPricing() {
                           })()}
 
                           <div style={{ marginBottom: 14 }}>
-                            <PromoPanel mp="wb" data={promos} id={String(r.nmId)} price={inp.retail} edited={k.retail !== undefined}
+                            <PromoPanel mp="wb" data={promos} id={String(r.nmId)} article={r.vendorCode} price={inp.retail} cabinetPrice={lkPrice} edited={k.retail !== undefined}
                               profitAt={(p) => (inp.cost > 0 ? calcWbProfit({ ...inp, retail: p }) : null)}
                               onTry={(p) => setKnob(r.nmId, 'retail', String(p), (wbAutoRow.retail ?? wbAuto(r).retail))} />
                           </div>

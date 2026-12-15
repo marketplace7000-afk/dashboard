@@ -2,6 +2,7 @@
 // Цифры — из живых ответов Ozon v1/actions/products и WB calendar/nomenclatures того же дня.
 import { boostAt, planPromos, boostFromText, type Promo, type PromoItem } from '../shared/promos';
 import { busyWindow } from '../api/_lib/promoCatalog';
+import { wbDiscountFor } from '../api/_lib/promoActions';
 
 let ok = true;
 const eq = (name: string, a: unknown, b: unknown) => { const pass = JSON.stringify(a) === JSON.stringify(b); ok &&= pass; console.log(`  ${pass ? '✓' : '✗'} ${name}: ${JSON.stringify(a)}${pass ? '' : ` ≠ ${JSON.stringify(b)}`}`); };
@@ -43,6 +44,11 @@ eq('слот :44:10 — свободно', busyWindow(at(9, 44, 10)), false);
 eq('заявки на скидку :50:50 — ждём', busyWindow(at(9, 50, 50)), true);
 eq('сверка Baloo 10:16 — ждём', busyWindow(at(10, 16, 30)), true);
 eq('Мэй :56 — ждём', busyWindow(at(9, 56, 10)), true);
+
+// Смена цены WB: база 599 990, нужна 269 995 → скидка 55 % ровно; 139 491 при базе 154 990 → 10 % = 139 491.
+eq('WB скидка: ровно 55 %', wbDiscountFor(599990, 269995.5), { discount: 55, result: 269995.5 });
+eq('WB скидка: округление вверх — цена не выше нужной', wbDiscountFor(1000, 333), { discount: 67, result: 330 });
+eq('WB: цена выше базовой — нельзя', wbDiscountFor(1000, 1200), null);
 
 if (!ok) { console.error('check-promos: есть ошибки'); process.exit(1); }
 console.log('check-promos: ok');

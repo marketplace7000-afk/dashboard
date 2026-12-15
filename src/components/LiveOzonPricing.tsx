@@ -615,7 +615,7 @@ export function LiveOzonPricing() {
                             </div>
                           );
                         })()}
-                        <PromoPanel mp="ozon" data={promos} id={String(r.product_id)} price={oi.price} edited={kk.price !== undefined}
+                        <PromoPanel mp="ozon" data={promos} id={String(r.product_id)} article={r.offer_id} price={oi.price} edited={kk.price !== undefined}
                           profitAt={(p) => (oi.cost > 0 ? calcOzonProfit({ ...oi, price: p }) : null)}
                           onTry={(p) => setOzKnob(r.product_id, 'price', String(p), (ozAutoRow.price ?? ozAuto(r).price))} />
                       </td>

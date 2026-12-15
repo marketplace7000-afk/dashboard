@@ -131,3 +131,9 @@ export type ProductEconRow = {
   buyoutFact?: EconVal;
 };
 
+
+/**
+ * Акции WB и Ozon (15.12.2026): какие идут, кто из товаров в них и порог цены для входа.
+ * Сервер собирает раз в 3 часа (api/_lib/promoCatalog.ts); правила — shared/promos.ts.
+ */
+export const promosRes = createSideResource<import('../../shared/promos').PromoCatalog>('/api/promos');

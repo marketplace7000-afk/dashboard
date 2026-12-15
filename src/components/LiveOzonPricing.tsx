@@ -13,7 +13,8 @@ import { calcOzonProfit, OZON_DEFAULTS, type OzonCalcInput } from '../utils/ozon
 import { PriceToolbar, PriceKpis } from './PriceToolbar';
 import { ozonBuyerPricesRes, ozonSkuAdsRes, ozonShowcaseRes } from '../api/pricingResources';
 import { fmtClock, fmtDateClock } from '../api/sideResource';
-import { productEconRes, ozonStockRes, LIVE_POLL_MS } from '../api/pricingResources';
+import { productEconRes, ozonStockRes, promosRes, LIVE_POLL_MS } from '../api/pricingResources';
+import { PromoCell, PromoPanel } from './PricePromos';
 import { lastSweep, decideInSale, type SweepRow } from '../utils/inSale';
 import { mskDate } from '../utils/mskDate';
 import { activeKnobs, pruneKnobs, type AutoValues } from '../utils/knobs';
@@ -67,6 +68,8 @@ export function LiveOzonPricing() {
   const pEconRes = productEconRes.use(LIVE_POLL_MS);
   // Живые остатки Ozon FBO+FBS (01.10.2026) — главный судья фильтра «В продаже».
   const ozStockRes = ozonStockRes.use(LIVE_POLL_MS);
+  // Акции Ozon (15.12.2026): кто в акциях и порог цены для входа — сборщик раз в 3 ч.
+  const promos = promosRes.use(LIVE_POLL_MS).data;
   const pEcon = pEconRes.data?.ozon ?? {};
   // Схема работы подписывается рядом с комиссией — иначе по цифре не понять,
   // FBO это или FBS (вопрос клиента 03.09).
@@ -422,12 +425,13 @@ export function LiveOzonPricing() {
             <tr>
               {/* Та же процентная сетка, что на WB (см. LiveWbPricing.tsx, 15.10.2026). */}
               <th style={{ width: '6%' }}></th>
-              <th style={{ width: '23%' }}>Артикул</th>
-              <th className="right" title="Наша цена в личном кабинете Ozon (до соинвеста)" style={{ width: '14%' }}>Цена продавца</th>
-              <th className="right" title="Реальная цена для покупателя с учётом СПП/соинвеста — из последней продажи или с витрины" style={{ width: '17%' }}>Цена покупателя</th>
-              <th className="right" title="Себестоимость единицы из таблицы «Склад» (колонка «Закуп»), обновляется раз в 5 минут" style={{ width: '11%' }}>Себест.</th>
-              <th className="right" title="Живой расчёт: прибыль на единицу, ₽ и % от цены. Раскройте строку, чтобы увидеть полный расчёт" style={{ width: '13%' }}>Маржа</th>
-              <th className="right" title="ROI = прибыль / себестоимость, %" style={{ width: '9%' }}>ROI</th>
+              <th style={{ width: '20%' }}>Артикул</th>
+              <th className="right" title="Наша цена в личном кабинете Ozon (до соинвеста)" style={{ width: '12%' }}>Цена продавца</th>
+              <th className="right" title="Реальная цена для покупателя с учётом СПП/соинвеста — из последней продажи или с витрины" style={{ width: '13%' }}>Цена покупателя</th>
+              <th className="right" title="Себестоимость единицы из таблицы «Склад» (колонка «Закуп»), обновляется раз в 5 минут" style={{ width: '9%' }}>Себест.</th>
+              <th title="В скольких акциях Ozon товар сейчас. Раскройте строку — все акции, бустинг и цена для входа в каждую" style={{ width: '13%' }}>Акции</th>
+              <th className="right" title="Живой расчёт: прибыль на единицу, ₽ и % от цены. Раскройте строку, чтобы увидеть полный расчёт" style={{ width: '12%' }}>Маржа</th>
+              <th className="right" title="ROI = прибыль / себестоимость, %" style={{ width: '8%' }}>ROI</th>
               <th style={{ width: '7%' }}></th>
             </tr>
           </thead>
@@ -487,6 +491,9 @@ export function LiveOzonPricing() {
                         ? <span title={econRow?.cost?.value != null ? `Себестоимость ${econRow.cost.note ?? ''}`.trim() : 'Себестоимость из таблицы закупок'}>{Math.round(oi.cost).toLocaleString('ru-RU')} ₽</span>
                         : <span className="muted" title={econRow?.cost?.note ?? 'Нет себестоимости в таблице «Склад» — проверьте артикул'}>нет</span>}
                     </td>
+                    <td style={{ whiteSpace: 'nowrap', cursor: 'pointer' }} onClick={() => setExpanded(() => (isOpen ? {} : { [r.product_id]: true }))}>
+                      <PromoCell mp="ozon" data={promos} id={String(r.product_id)} price={oi.price} />
+                    </td>
                     <td className="right" style={{ whiteSpace: 'nowrap' }}>
                       {marginRub !== null ? (
                         <>
@@ -532,7 +539,7 @@ export function LiveOzonPricing() {
                   </tr>
                   {isOpen && (
                     <tr style={{ background: 'var(--bg-3)' }}>
-                      <td colSpan={8} style={{ padding: '12px 16px' }}>
+                      <td colSpan={9} style={{ padding: '12px 16px' }}>
                         {(() => {
                           // Всё уже посчитано на уровне строки (oi/oc/apiComm/apiLog/…) — переиспользуем.
                           const editedOz = Object.keys(kk).length > 0;
@@ -608,6 +615,9 @@ export function LiveOzonPricing() {
                             </div>
                           );
                         })()}
+                        <PromoPanel mp="ozon" data={promos} id={String(r.product_id)} price={oi.price} edited={kk.price !== undefined}
+                          profitAt={(p) => (oi.cost > 0 ? calcOzonProfit({ ...oi, price: p }) : null)}
+                          onTry={(p) => setOzKnob(r.product_id, 'price', String(p), (ozAutoRow.price ?? ozAuto(r).price))} />
                       </td>
                     </tr>
                   )}

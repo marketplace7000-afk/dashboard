@@ -688,6 +688,19 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
     }
   }
 
+  // ─── /api/promos ── акции WB и Ozon для «Цен» (15.12.2026) ─────────────────
+  // GET — последний проход сборщика (раз в 3 ч, api/_lib/promoCatalog.ts).
+  // POST /api/promos/refresh — внеплановый сбор, не чаще раза в 10 минут.
+  if (section === 'promos') {
+    try {
+      const pc = await import('./_lib/promoCatalog');
+      if (req.method === 'POST' && rest[0] === 'refresh') return res.status(200).json({ ok: true, ...pc.requestPromosRefresh() });
+      return res.status(200).json({ ok: true, ...(await pc.getPromoCatalog()) });
+    } catch (e) {
+      return res.status(500).json({ ok: false, error: String((e as Error)?.message ?? e).slice(0, 200) });
+    }
+  }
+
   // ─── /api/settings ── правила расчёта (схема работы FBO/FBS) ───────────────
   if (section === 'settings') {
     try {

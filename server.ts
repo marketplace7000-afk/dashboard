@@ -250,6 +250,21 @@ function scheduleCacheWarm() {
       .catch(e => console.warn('[dist] проход не запущен:', (e as Error).message));
   });
 
+  // «Цены» → акции WB и Ozon (15.12.2026, диспетчер API): раз в 3 часа в :44:10 МСК — какие акции идут,
+  // кто из товаров в них и порог цены для входа. Отдельно от большого прохода: свой слот согласован,
+  // чтобы календарь WB и акции Ozon не шли вместе с остальными сборами. После выкладки, если данных
+  // нет или им больше 3 ч, — один сбор через 2 минуты (сам обходит минуты Baloo и Мэй).
+  everyAligned(SLOTS.promos, () => {
+    import('./api/_lib/promoCatalog')
+      .then(m => m.collectPromos())
+      .catch(e => console.warn('[promos] проход не запущен:', (e as Error).message));
+  });
+  setTimeout(() => {
+    import('./api/_lib/promoCatalog')
+      .then(async m => { const c = await m.getPromoCatalog(); if (!c.fetchedAt || Date.now() - c.fetchedAt > SLOTS.promos.periodMs) await m.collectPromos(); })
+      .catch(e => console.warn('[promos] первый сбор не запущен:', (e as Error).message));
+  }, 120_000).unref?.();
+
   // Выпуски советника по МСК (15.10.2026): за 25–40 минут до выпуска — тот же прогрев,
   // в момент выпуска — сборка сигналов по обеим площадкам (api/_lib/ads/signals.ts).
   import('./api/_lib/ads/signals')

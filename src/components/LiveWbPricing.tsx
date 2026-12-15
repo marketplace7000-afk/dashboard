@@ -27,7 +27,8 @@ import { calcROI, roiStatus, ROI_STATUS_COLOR } from '../utils/roiLogic';
 import { usePricingPrefs, fmt, buyoutPct } from './usePricingPrefs';
 import { calcWbProfit, WB_DEFAULTS, type WbCalcInput } from '../utils/wbProfit';
 import { PriceToolbar, PriceKpis } from './PriceToolbar';
-import { wbBuyerPricesRes, wbCardEconRes, wbBoxTariffsRes, adsBySkuRes, productEconRes, wbShowcaseRes, wbStockRes, LIVE_POLL_MS } from '../api/pricingResources';
+import { wbBuyerPricesRes, wbCardEconRes, wbBoxTariffsRes, adsBySkuRes, productEconRes, wbShowcaseRes, wbStockRes, promosRes, LIVE_POLL_MS } from '../api/pricingResources';
+import { PromoCell, PromoPanel } from './PricePromos';
 import { fmtClock, fmtDateClock } from '../api/sideResource';
 import { wbImageUrl } from '../utils/wbBasket';
 import { mskDate } from '../utils/mskDate';
@@ -59,6 +60,8 @@ export function LiveWbPricing() {
   // перезапрашивает цену покупателя, а не отдаёт кэш (жалоба клиента 05.08).
   const buyerRes = wbBuyerPricesRes.use(LIVE_POLL_MS);
   const stockRes = wbStockRes.use(LIVE_POLL_MS);
+  // Акции WB (15.12.2026): кто в акциях и порог цены для входа — сборщик раз в 3 ч.
+  const promos = promosRes.use(LIVE_POLL_MS).data;
   const buyerPrices: Record<string, BuyerPrice> = buyerRes.data?.items ?? {};
   // Экономика карточек WB по nmId (комиссия категории + объём в литрах). Сервер
   // проходит ВСЕ карточки, поэтому матч по nmId работает даже когда карточка не
@@ -445,12 +448,13 @@ export function LiveWbPricing() {
               {/* Ширины в процентах (15.10.2026): расчётные колонки распределены по всей ширине,
                   а не прижаты к правому краю за пустой колонкой «Артикул». Та же сетка — на Ozon. */}
               <th style={{ width: '6%' }}></th>
-              <th style={{ width: '23%' }}>Артикул</th>
-              <th className="right" title="Цена продавца в ЛК после скидки продавца (до СПП)" style={{ width: '14%' }}>Цена продавца</th>
-              <th className="right" title="Реальная цена для покупателя с учётом СПП/соинвеста — из последней продажи или с витрины" style={{ width: '17%' }}>Цена покупателя</th>
-              <th className="right" title="Себестоимость единицы из таблицы «Склад» (колонка «Закуп»), обновляется раз в 5 минут" style={{ width: '11%' }}>Себест.</th>
-              <th className="right" title="Живой расчёт: прибыль на единицу, ₽ и % от цены. Раскройте строку, чтобы увидеть полный расчёт" style={{ width: '13%' }}>Маржа</th>
-              <th className="right" title="ROI = прибыль / себестоимость, %" style={{ width: '9%' }}>ROI</th>
+              <th style={{ width: '20%' }}>Артикул</th>
+              <th className="right" title="Цена продавца в ЛК после скидки продавца (до СПП)" style={{ width: '12%' }}>Цена продавца</th>
+              <th className="right" title="Реальная цена для покупателя с учётом СПП/соинвеста — из последней продажи или с витрины" style={{ width: '13%' }}>Цена покупателя</th>
+              <th className="right" title="Себестоимость единицы из таблицы «Склад» (колонка «Закуп»), обновляется раз в 5 минут" style={{ width: '9%' }}>Себест.</th>
+              <th title="В скольких акциях WB товар сейчас (обычные акции; по автоакциям WB не отдаёт список товаров). Раскройте строку — акции, бустинг и цена для входа" style={{ width: '13%' }}>Акции</th>
+              <th className="right" title="Живой расчёт: прибыль на единицу, ₽ и % от цены. Раскройте строку, чтобы увидеть полный расчёт" style={{ width: '12%' }}>Маржа</th>
+              <th className="right" title="ROI = прибыль / себестоимость, %" style={{ width: '8%' }}>ROI</th>
               <th style={{ width: '7%' }}></th>
             </tr>
           </thead>
@@ -536,6 +540,9 @@ export function LiveWbPricing() {
                         ? <span title={econRow?.cost?.value != null ? `Себестоимость ${econRow.cost.note ?? ''}`.trim() : 'Себестоимость из таблицы закупок'}>{Math.round(inp.cost).toLocaleString('ru-RU')} ₽</span>
                         : <span className="muted" title={econRow?.cost?.note ?? 'Нет себестоимости в таблице «Склад» — проверьте артикул'}>нет</span>}
                     </td>
+                    <td style={{ whiteSpace: 'nowrap' }}>
+                      <PromoCell mp="wb" data={promos} id={String(r.nmId)} price={inp.retail} />
+                    </td>
                     <td className="right" style={{ whiteSpace: 'nowrap' }}>
                       {marginRub !== null ? (
                         <>
@@ -584,7 +591,7 @@ export function LiveWbPricing() {
 
                   {isOpen && (
                     <tr key={`${r.nmId}-details`}>
-                      <td colSpan={8} style={{ padding: 0 }}>
+                      <td colSpan={9} style={{ padding: 0 }}>
                         <div
                           style={{
                             background: 'var(--bg-subtle, #fafafa)',
@@ -685,6 +692,12 @@ export function LiveWbPricing() {
                               </div>
                             );
                           })()}
+
+                          <div style={{ marginBottom: 14 }}>
+                            <PromoPanel mp="wb" data={promos} id={String(r.nmId)} price={inp.retail} edited={k.retail !== undefined}
+                              profitAt={(p) => (inp.cost > 0 ? calcWbProfit({ ...inp, retail: p }) : null)}
+                              onTry={(p) => setKnob(r.nmId, 'retail', String(p), (wbAutoRow.retail ?? wbAuto(r).retail))} />
+                          </div>
 
                           {r.sizes.length > 1 && (
                             <>

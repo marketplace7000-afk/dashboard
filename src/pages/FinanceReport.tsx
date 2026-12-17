@@ -139,15 +139,19 @@ export function ItogiTab() {
   const finRev = finCell('revenue');
   const ordersCnt = sales('ordersCnt', 'ordersCnt'), ordersRub = sales('ordersRub', 'ordersRub');
   const rev = sales('rev', 'revenue'), revB = sales('revBuyer', 'taxBase');
-  const profit: Array<{ k: RepMetric; l: string; hint: string; key?: boolean }> = [
-    { k: 'margin', l: 'Маржинальная прибыль', hint: 'выручка минус товар, логистика, комиссии и реклама' },
-    { k: 'marginAfterTax', l: 'Маржа после налога', hint: 'маржинальная прибыль минус УСН и НДС' },
-    { k: 'ebitda', l: 'Операционная прибыль (EBITDA)', hint: 'маржа после налога минус расходы компании' },
-    { k: 'netProfit', l: 'Чистая прибыль', hint: 'что осталось после всех расходов и процентов', key: true },
-  ];
-  const common = unalloc(finCell('ebitda'));
-  const np = fin('netProfit', 'total');
-  const divD = fin('divD', 'total'), divA = fin('divA', 'total'), ret = fin('retained', 'total');
+  // Прибыль лесенкой (решение владельца 17.12): каждый итог = итог выше + вычет между ними.
+  // Вычеты — разницы соседних итогов финансиста, поэтому всё сходится до рубля.
+  const mpC = finCell('margin'), matC = finCell('marginAfterTax'), ebC = finCell('ebitda'), npC = finCell('netProfit');
+  const minus = (a: Cell3, b: Cell3): Cell3 => {
+    const d = (x: number | null, y: number | null) => (x === null || y === null ? null : x - y);
+    return { wb: d(a.wb, b.wb), ozon: d(a.ozon, b.ozon), total: d(a.total, b.total) };
+  };
+  const common = unalloc(ebC) - unalloc(matC);
+  const np = npC.total;
+  const divD = fin('divD', 'total'), divA = fin('divA', 'total'), retFin = fin('retained', 'total');
+  // нераспределённая = чистая прибыль − дивиденды; если у финансиста иначе — одна строка под таблицей
+  const ret = np === null ? null : np - (divD ?? 0) - (divA ?? 0);
+  const retGap = ret !== null && retFin !== null && Math.abs(ret - retFin) > 1000 ? retFin - ret : 0;
   const lastM = months.length ? Math.max(...months) : sel;
   const apiTo = isRange ? ([rOk?.api.wb.revTo, rOk?.api.ozon.revTo].filter(Boolean).sort()[0] ?? null) : ([data.api[lastM]?.wb.revTo, data.api[lastM]?.ozon.revTo].filter(Boolean).sort()[0] ?? null);
   const finChanged = data.changedAt[lastM] ?? null;
@@ -162,6 +166,24 @@ export function ItogiTab() {
       {(['wb', 'ozon', 'total'] as const).map(mp => (
         <td key={mp} className={`c ${mp === 'total' ? 'all' : ''} ${(c[mp] ?? 0) < 0 ? 'bad' : ''}`}><b>{rub(c[mp])}</b><span className="fin-pct">{sub(mp)}</span></td>
       ))}
+    </tr>
+  );
+  const MP3 = ['wb', 'ozon', 'total'] as const;
+  // итог лесенки: крупно, с долей от выручки
+  const res = (label: string, c: Cell3, cls = '', sub?: (v: number | null) => string) => (
+    <tr className={`fin-step ${cls}`}>
+      <td><span className="fin-rl">{label}</span></td>
+      {MP3.map(mp => c[mp] === null && cls === 'last' && mp !== 'total' ? <td key={mp} className="c muted">—</td> : (
+        <td key={mp} className={`c ${mp === 'total' ? 'all' : ''} ${(c[mp] ?? 0) < 0 ? 'bad' : ''}`}><b>{rub(c[mp])}</b>
+          <span className="fin-pct">{sub ? sub(c[mp]) : share(c[mp], finRev[mp]) && `${share(c[mp], finRev[mp])} от выручки`}</span></td>
+      ))}
+    </tr>
+  );
+  // вычет между итогами: со знаком, мельче
+  const ded = (label: string, c: Cell3, hint?: string) => (
+    <tr className="fin-ded">
+      <td><span className="fin-rl">{label}</span>{hint && <span className="fin-pct">{hint}</span>}</td>
+      {MP3.map(mp => <td key={mp} className={`c ${mp === 'total' ? 'all' : ''}`}>{c[mp] === null ? <span className="muted">—</span> : `${c[mp]! > 0 ? '+' : c[mp]! < 0 ? '−' : ''}${nf0.format(Math.abs(Math.round(c[mp]!)))} ₽`}</td>)}
     </tr>
   );
   const takeaways: string[] = [];
@@ -213,24 +235,23 @@ export function ItogiTab() {
               {row3('Заказы', ordersRub.cell, mp => ordersCnt.cell[mp] === null ? '' : `${nf0.format(ordersCnt.cell[mp]!)} шт`, `все заказы, включая будущие отмены · ${ordersRub.src}`)}
               {row3('Выручка после возвратов', rev.cell, mp => share(rev.cell[mp], rev.cell.total) && `${share(rev.cell[mp], rev.cell.total)} всей выручки`, `по цене продавца, до СПП и скидок площадки · ${rev.src}`)}
               {row3('Выручка после СПП', revB.cell, mp => share(revB.cell[mp], rev.cell[mp]) && `${share(revB.cell[mp], rev.cell[mp])} от выручки до СПП`, `сколько заплатили покупатели — база налога · ${revB.src}`)}
-              <tr className="fin-grp"><td colSpan={4}>Прибыль — отчёт финансиста{finChanged ? `, менялся ${ddmm(finChanged.slice(0, 10))}` : ''} · проценты — от выручки после возвратов (до СПП)</td></tr>
-              {profit.slice(0, 2).map(p => { const c = finCell(p.k); return <Fragment key={p.k}>{row3(p.l, c, mp => share(c[mp], finRev[mp]) && `${share(c[mp], finRev[mp])} от выручки`, p.hint)}</Fragment>; })}
-              {Math.abs(common) > 1000 && (
-                <tr className="fin-common"><td><span className="fin-rl">Общие расходы компании</span><span className="fin-pct">зарплаты, офис и другое — финансист не делит их между WB и Ozon, поэтому они есть только во «Всего»</span></td>
-                  <td className="c muted">—</td><td className="c muted">—</td>
-                  <td className={`c all ${common < 0 ? 'bad' : ''}`}><b>{rub(common)}</b><span className="fin-pct">{share(common, finRev.total) && `${share(common, finRev.total)} от выручки`}</span></td></tr>
-              )}
-              {profit.slice(2).map(p => { const c = finCell(p.k); return <Fragment key={p.k}>{row3(p.l, c, mp => share(c[mp], finRev[mp]) && `${share(c[mp], finRev[mp])} от выручки`, p.hint, p.key ? 'key' : '')}</Fragment>; })}
-              <tr className="fin-grp"><td colSpan={4}>Распределение — по бизнесу целиком</td></tr>
-              {([['Дивиденды Дмитрия', divD], ['Дивиденды Александра', divA], ['Нераспределённая прибыль', ret]] as Array<[string, number | null]>).map(([l, v]) => (
-                <tr key={l}><td><span className="fin-rl">{l}</span></td><td className="c muted">—</td><td className="c muted">—</td>
-                  <td className={`c all ${(v ?? 0) < 0 ? 'bad' : ''}`}><b>{rub(v)}</b><span className="fin-pct">{share(v, np) && `${share(v, np)} чистой прибыли`}</span></td></tr>
-              ))}
+              <tr className="fin-grp"><td colSpan={4}>Прибыль — каждая строка = строка выше минус вычет · финансист{finChanged ? `, менялся ${ddmm(finChanged.slice(0, 10))}` : ''}</td></tr>
+              {res('Маржинальная прибыль', mpC)}
+              {ded('Налоги — УСН и НДС', minus(matC, mpC))}
+              {res('Маржа после налога', matC)}
+              {ded('Расходы компании', minus(ebC, matC), Math.abs(common) > 1000 ? `во «Всего» — с общими ${mln(Math.abs(common), 1)}: зарплаты, офис` : undefined)}
+              {res('Операционная прибыль (EBITDA)', ebC)}
+              {ded('Проценты по займам и прочее', minus(npC, ebC))}
+              {res('Чистая прибыль', npC, 'key')}
+              {ded('Дивиденды Дмитрия', { wb: null, ozon: null, total: divD === null ? null : -divD })}
+              {ded('Дивиденды Александра', { wb: null, ozon: null, total: divA === null ? null : -divA })}
+              {res('Нераспределённая прибыль', { wb: null, ozon: null, total: ret }, 'last', v => share(v, np) && `${share(v, np)} чистой прибыли`)}
             </tbody>
           </table>
         </div>
         {takeaways.length > 0 && <div className="fin-takeaways">{takeaways.join(' · ')}</div>}
-        <div className="muted fin-note">Все проценты прибыли считаются от выручки после возвратов (по цене продавца, до СПП) той же площадки — так её ведёт финансист. По WB и Ozon прибыль показана до общих расходов компании; во «Всего» общие расходы уже вычтены, поэтому «Всего» меньше, чем WB + Ozon. Пункты отчёта ищутся по названиям, поэтому новые строки у финансиста ничего не ломают.</div>
+        {retGap !== 0 && <div className="fin-note bad">У финансиста нераспределённая прибыль {rub(retFin)} — на {mln(Math.abs(retGap), 2)} {retGap > 0 ? 'больше' : 'меньше'}, чем чистая прибыль минус дивиденды. Стоит уточнить у него.</div>}
+        <div className="muted fin-note">Проценты — от выручки после возвратов (по цене продавца, до СПП) той же площадки. Дивиденды — по бизнесу целиком, поэтому у WB и Ozon лесенка кончается на чистой прибыли.</div>
       </div>
     </div>
   );

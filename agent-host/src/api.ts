@@ -147,3 +147,11 @@ export async function seasonIngest(rows: { source: 'ozon' | 'wordstat'; category
     return r.status === 200 && !!r.json?.ok;
   } catch (e) { localLog(`[api] season-ingest не прошёл: ${(e as Error).message}`); return false; }
 }
+
+/** «Скидки» (17.12.2026): список товаров с продажами или цены → дашборд. null — не принято. */
+export async function dealsIngest(body: Record<string, unknown>): Promise<{ saved: number; deals: number; sent: number } | null> {
+  try {
+    const r = await call<{ ok: boolean; saved: number; deals: number; sent: number }>(`/api/agent/deals-ingest`, body);
+    return r.status === 200 && r.json?.ok ? { saved: r.json.saved, deals: r.json.deals, sent: r.json.sent } : null;
+  } catch (e) { localLog(`[api] deals-ingest не прошёл: ${(e as Error).message}`); return null; }
+}

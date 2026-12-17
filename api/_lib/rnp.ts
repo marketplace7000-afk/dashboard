@@ -1141,6 +1141,8 @@ async function collectOzonSpp(): Promise<string> {
 
 const OZ_CATALOG_KEY = 'rnp:ozon-catalog:v1';
 const OZ_TREE_KEY = 'rnp:ozon-type-names:v1';
+/** Полное дерево категорий Ozon (узлы с children) — пишется вместе с OZ_TREE_KEY. */
+const OZ_TREE_FULL_KEY = 'ozon:description-category-tree:full:v1';
 
 /**
  * Типы товаров Ozon (type_id = category3Id в «Товарах на Ozon»), отсортированные
@@ -1163,26 +1165,52 @@ export async function ozonTopTypeIds(limit = 8, days = 14): Promise<{ typeId: st
   return [...sum.entries()].sort((a, b) => b[1] - a[1]).slice(0, limit).map(([typeId, revenue]) => ({ typeId, revenue: Math.round(revenue) }));
 }
 
+/** Перечитать дерево категорий Ozon и записать оба кэша: названия типов (РНП) и полное дерево («Скидки», 17.12.2026). */
+async function refreshOzonTree(): Promise<{ names: Record<string, string>; tree: any[] }> {
+  const j = await ozPost('v1/description-category/tree', { language: 'DEFAULT' });
+  const tree: any[] = Array.isArray(j?.result) ? j.result : [];
+  const names: Record<string, string> = {};
+  const walk = (nodes: any[]) => {
+    for (const n of nodes ?? []) {
+      if (n?.type_id && n?.type_name) names[String(n.type_id)] = String(n.type_name);
+      if (n?.children?.length) walk(n.children);
+    }
+  };
+  walk(tree);
+  if (Object.keys(names).length) {
+    await cacheSet(OZ_TREE_KEY, names, 7 * DAY_MS);
+    await cacheSet(OZ_TREE_FULL_KEY, tree, 7 * DAY_MS);
+  }
+  return { names, tree };
+}
+
 /** Тип товара Ozon (то, что «Культура Аналитики» показывает категорией) по type_id. */
 async function ozonTypeNames(): Promise<Record<string, string>> {
   const cached = await cacheGet<Record<string, string>>(OZ_TREE_KEY);
   const stale = cached?.data ?? {};
   if (isFresh(cached)) return cached.data;
   try {
-    const j = await ozPost('v1/description-category/tree', { language: 'DEFAULT' });
-    const map: Record<string, string> = {};
-    const walk = (nodes: any[]) => {
-      for (const n of nodes ?? []) {
-        if (n?.type_id && n?.type_name) map[String(n.type_id)] = String(n.type_name);
-        if (n?.children?.length) walk(n.children);
-      }
-    };
-    walk(j?.result ?? []);
-    if (Object.keys(map).length) await cacheSet(OZ_TREE_KEY, map, 7 * DAY_MS);
-    return map;
+    const { names } = await refreshOzonTree();
+    return Object.keys(names).length ? names : stale;
   } catch (e) {
     console.warn('[rnp] дерево категорий Ozon не получено:', (e as Error).message);
     return stale;
+  }
+}
+
+/**
+ * Полное дерево категорий Ozon для «Скидок» (17.12.2026) — тот же кэш на 7 дней и тот же запрос,
+ * что у названий типов РНП: второго запроса к Ozon не заводим (диспетчер API). Сбой — прошлое дерево.
+ */
+export async function ozonCategoryTree(): Promise<any[]> {
+  const c = await cacheGet<any[]>(OZ_TREE_FULL_KEY);
+  if (isFresh(c) && c.data?.length) return c.data;
+  try {
+    const { tree } = await refreshOzonTree();
+    return tree.length ? tree : (c?.data ?? []);
+  } catch (e) {
+    console.warn('[rnp] дерево категорий Ozon для «Скидок» не получено:', (e as Error).message);
+    return c?.data ?? [];
   }
 }
 

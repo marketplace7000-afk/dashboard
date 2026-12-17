@@ -569,3 +569,30 @@ export function startDevTask(marketplace: Marketplace = 'wb'): AgentTask | null 
   }, 2000);
   return getTask(task.id);
 }
+
+// ─── Простой хоста (фоновые задания, 17.12.2026) ───────────────────────────
+
+/**
+ * Есть ли рабочее (не фоновое) дело сейчас или скоро: задание в очереди/в работе или расписание,
+ * которое стартует в ближайшие withinMs. Тогда фоновые задания (BACKGROUND_TASK_TYPES) не выдаём.
+ * Возвращает причину словами или null, если хост свободен.
+ */
+export function busyReason(withinMs: number, background: string[]): string | null {
+  const d = getDb();
+  if (!d) return 'очередь недоступна';
+  const t = now();
+  const ph = background.map(() => '?').join(',') || "''";
+  const q = d.prepare(`SELECT type FROM agent_tasks WHERE status IN ('queued','claimed','running') AND scheduled_for <= ? AND type NOT IN (${ph}) LIMIT 1`)
+    .get(t + withinMs, ...background);
+  if (q) return `в очереди задание «${TASK_TYPE_TITLES[q.type as AgentTaskType] ?? q.type}»`;
+  const s = d.prepare(`SELECT type, next_run_at FROM agent_schedules WHERE enabled = 1 AND next_run_at IS NOT NULL AND next_run_at <= ? ORDER BY next_run_at LIMIT 1`)
+    .get(t + withinMs);
+  if (s) return `скоро по расписанию «${TASK_TYPE_TITLES[s.type as AgentTaskType] ?? s.type}»`;
+  return null;
+}
+
+/** Фоновое задание этого типа уже стоит в очереди или выполняется. */
+export function hasActive(type: AgentTaskType): boolean {
+  const d = getDb();
+  return !!d?.prepare(`SELECT 1 FROM agent_tasks WHERE type = ? AND status IN ('queued','claimed','running') LIMIT 1`).get(type);
+}

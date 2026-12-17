@@ -1,0 +1,436 @@
+/**
+ * «Скидки» (17.12.2026) — серверная часть: список товаров с продажами, история цен по дням,
+ * решение «сильная скидка» и сообщения в Telegram-группу «Скидки».
+ *
+ * Работу делает агент на Mac (задание deal_watch, сценарий agent-host/src/scenarios/dealWatch.ts)
+ * короткими кусками и только в простой хоста — кусок выдаёт planDealTask() через agentIdle.ts.
+ * Правила и настройки — shared/deals.ts; проверка — scripts/check-deals.ts.
+ *
+ * Хранилище: .av-cache/deals.sqlite. Цена по дням (самая низкая за день) хранится 60 дней.
+ */
+import { join } from 'node:path';
+import { mkdirSync } from 'node:fs';
+import {
+  DEFAULT_DEALS_CONFIG, mergeDealsConfig, inWindow, minutesLeftInWindow, isQuietTime, judgeDeal, mayRealert, pickHot, dueFirst, wbSoldWeekFromStock,
+  dealCaption, dealUrl, type DealsConfig, type DealMp, type DayPrice,
+} from '../../shared/deals';
+/** Дата по Москве для момента времени (mskDate из mskDate.ts считает «дней назад от сейчас» — здесь нужен любой момент). */
+const mskDate = (ts: number) => new Date(ts + 3 * 3_600_000).toISOString().slice(0, 10);
+
+let DatabaseSync: any = null;
+try { DatabaseSync = require('node:sqlite').DatabaseSync; } catch { DatabaseSync = null; }
+
+const DB_DIR = process.env.CACHE_DIR || join(process.cwd(), '.av-cache');
+let db: any = null;
+let initFailed = false;
+
+function getDb(): any | null {
+  if (db) return db;
+  if (initFailed || !DatabaseSync) return null;
+  try {
+    mkdirSync(DB_DIR, { recursive: true });
+    db = new DatabaseSync(join(DB_DIR, 'deals.sqlite'));
+    db.exec(`
+      PRAGMA journal_mode = WAL;
+      CREATE TABLE IF NOT EXISTS items (
+        mp TEXT NOT NULL, sku TEXT NOT NULL,
+        name TEXT, brand TEXT, seller TEXT, photo TEXT, category TEXT,
+        sold_week INTEGER, avg_price INTEGER, rank INTEGER,
+        list_at INTEGER, last_price INTEGER, last_qty INTEGER, in_stock INTEGER,
+        checked_at INTEGER, hot INTEGER NOT NULL DEFAULT 0,
+        PRIMARY KEY (mp, sku)
+      );
+      CREATE INDEX IF NOT EXISTS items_check ON items(mp, hot, checked_at);
+      CREATE TABLE IF NOT EXISTS prices (mp TEXT NOT NULL, sku TEXT NOT NULL, day TEXT NOT NULL, price INTEGER NOT NULL, PRIMARY KEY (mp, sku, day));
+      CREATE TABLE IF NOT EXISTS stock  (mp TEXT NOT NULL, sku TEXT NOT NULL, day TEXT NOT NULL, qty INTEGER NOT NULL, PRIMARY KEY (mp, sku, day));
+      CREATE TABLE IF NOT EXISTS alerts (
+        id INTEGER PRIMARY KEY AUTOINCREMENT, mp TEXT NOT NULL, sku TEXT NOT NULL, at INTEGER NOT NULL,
+        price INTEGER NOT NULL, usual INTEGER, pct REAL, caption TEXT, photo TEXT,
+        sent INTEGER NOT NULL DEFAULT 0, error TEXT
+      );
+      CREATE INDEX IF NOT EXISTS alerts_sku ON alerts(mp, sku, at);
+      CREATE TABLE IF NOT EXISTS kv (key TEXT PRIMARY KEY, value TEXT);
+    `);
+    return db;
+  } catch (e) {
+    initFailed = true;
+    console.warn('[deals] хранилище не открылось:', (e as Error).message);
+    return null;
+  }
+}
+
+const J = (v: unknown) => JSON.stringify(v ?? null);
+function kvGet<T>(key: string, fb: T): T {
+  const r = getDb()?.prepare('SELECT value FROM kv WHERE key = ?').get(key);
+  if (!r) return fb;
+  try { return JSON.parse(String(r.value)) as T; } catch { return fb; }
+}
+function kvSet(key: string, v: unknown): void { getDb()?.prepare('INSERT INTO kv(key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value').run(key, J(v)); }
+
+export function getDealsConfig(): DealsConfig { return mergeDealsConfig(kvGet('config', null)); }
+export function saveDealsConfig(patch: Partial<DealsConfig>): DealsConfig {
+  const next = mergeDealsConfig({ ...getDealsConfig(), ...patch });
+  kvSet('config', next);
+  return next;
+}
+
+// ─── Бюджет запросов (общий с другими агентами, см. «Диспетчер API») ────────
+
+type Kind = 'day' | 'list';
+const hourKey = (mp: DealMp, kind: Kind, now: number) => `budget:${mp}:${kind}:${Math.floor(now / 3_600_000)}`;
+const perHour = (mp: DealMp, kind: Kind, cfg: DealsConfig) => kind === 'list' ? cfg.listBudgetPerHour[mp] : cfg.budgetPerHour[mp];
+export function budgetLeft(mp: DealMp, cfg: DealsConfig, now = Date.now(), kind: Kind = 'day'): number {
+  return Math.max(0, perHour(mp, kind, cfg) - kvGet<number>(hourKey(mp, kind, now), 0));
+}
+function spend(mp: DealMp, kind: Kind, n: number, now = Date.now()): void {
+  if (n > 0) kvSet(hourKey(mp, kind, now), kvGet<number>(hourKey(mp, kind, now), 0) + n);
+}
+/** Дневная «пауза себе» после отказа витрины (не общая пауза площадки — её ставит только капча). */
+const selfPause = (mp: DealMp) => kvGet<{ until: number; day: string; slow: boolean }>(`selfpause:${mp}`, { until: 0, day: '', slow: false });
+
+// ─── Подкатегории Ozon (type_id) из дерева категорий Seller API ─────────────
+
+type OzTree = { at: number; groups: Record<string, string[]> };
+
+/**
+ * type_id по группам владельца. Дерево — из общего кэша РНП (ozonCategoryTree, 7 дней):
+ * второго запроса к Ozon не заводим (диспетчер API 17.12).
+ */
+export async function ozonTypeIds(cfg: DealsConfig): Promise<Record<string, string[]>> {
+  const { ozonCategoryTree } = await import('./rnp');
+  const tree = await ozonCategoryTree();
+  const types = (n: any, acc: Set<string>) => { if (n?.type_id) acc.add(String(n.type_id)); for (const c of n?.children ?? []) types(c, acc); return acc; };
+  const branches = new Map<string, any>();
+  for (const top of tree) if (top?.category_name === 'Строительство и ремонт') for (const c of top.children ?? []) branches.set(c.category_name, c);
+  const groups: Record<string, string[]> = {};
+  for (const c of cfg.categories) {
+    const acc = new Set<string>();
+    for (const br of c.ozonBranches) { const n = branches.get(br); if (n) types(n, acc); else if (tree.length) console.warn(`[deals] в дереве Ozon нет ветки «${br}»`); }
+    groups[c.name] = [...acc];
+  }
+  return groups;
+}
+
+// ─── Сбор списка «кто продаётся» ────────────────────────────────────────────
+
+/** Состояние ночного сбора списка по площадке: какие куски (type_id Ozon / разделы меню WB) уже пройдены сегодня. */
+/** night — дата начала ночи (окно 23:30–04:15 относится к ночи, начавшейся вечером); limited — отказов «слишком часто» за ночь. */
+type ListState = { night: string; done: string[]; total: number; finishedAt: number | null; blockedUntil: number; limited: number };
+const listState = (mp: DealMp): ListState => ({ night: '', done: [], total: 0, finishedAt: null, blockedUntil: 0, limited: 0, ...kvGet<any>(`list:${mp}`, {}) });
+/** «Ночь» = дата по Москве на 12 часов раньше: 23:30 17.12 и 03:00 18.12 — одна ночь «17.12». */
+const nightOf = (now: number) => mskDate(now - 12 * 3_600_000);
+
+/** Нужен ли сейчас сбор списка: ночью в окне — раз за ночь; если списка ещё нет совсем — и днём (первый запуск). */
+function listDue(mp: DealMp, cfg: DealsConfig, now: number): boolean {
+  const st = listState(mp);
+  if (st.blockedUntil > now) return false;
+  const night = nightOf(now);
+  if (st.night === night && (st.finishedAt || st.limited >= 3)) return false;
+  if (inWindow(cfg.listWindow, now)) return true;
+  return !getDb()?.prepare('SELECT 1 FROM items WHERE mp = ? LIMIT 1').get(mp);
+}
+
+// ─── Планировщик: какой кусок работы выдать агенту ─────────────────────────
+
+export type DealTaskParams = {
+  marketplace: DealMp;
+  mode: 'list' | 'prices';
+  tier?: 'hot' | 'warm';
+  skus?: string[];
+  /** list Ozon: подкатегории (type_id) по группам, ещё не пройденные этой ночью. */
+  ozonTypes?: { group: string; typeId: string }[];
+  /** list WB: разделы меню и уже пройденные листья. */
+  wbMenus?: { group: string; menu: string }[];
+  doneKeys?: string[];
+  company_id?: string;
+  minPrice: number; maxPrice: number; minSoldWeek: number;
+  /** Сколько запросов можно потратить в этом куске, сколько минут он может длиться, пауза между запросами. */
+  budget: number; maxMs: number; pauseMs: [number, number];
+  /** Кабинет Ozon: серия запросов и пауза после неё (диспетчер API: 60 запросов → 3 мин). */
+  series?: number; seriesPauseMs?: number;
+};
+
+/** WB отдаёт до 100 карточек за запрос (агент сам перейдёт на 40, если 100 не примет); Ozon — по одной. */
+export const ITEMS_PER_REQUEST: Record<DealMp, number> = { wb: 100, ozon: 1 };
+
+/** Следующий кусок работы или null (нечего делать, бюджет исчерпан, не время). Причину «почему нет» — в lastIdleWhy. */
+export let lastIdleWhy = '';
+export function setIdleWhy(why: string): void { lastIdleWhy = why; }
+export async function planDealTask(now = Date.now()): Promise<DealTaskParams | null> {
+  const d = getDb();
+  if (!d) { lastIdleWhy = 'хранилище не открылось'; return null; }
+  const cfg = getDealsConfig();
+  if (!cfg.enabled) { lastIdleWhy = 'выключено'; return null; }
+  const quiet = isQuietTime(cfg, now);
+  if (quiet) { lastIdleWhy = quiet; return null; }
+  const base = { minPrice: cfg.minPrice, maxPrice: cfg.maxPrice, minSoldWeek: cfg.minSoldWeek };
+
+  // 1. Список «кто продаётся» (ночью; кусок до listChunkMin и не дальше конца окна).
+  for (const mp of ['ozon', 'wb'] as DealMp[]) {
+    if (!listDue(mp, cfg, now)) continue;
+    const inWin = inWindow(cfg.listWindow, now);
+    const mins = inWin ? Math.min(cfg.listChunkMin, minutesLeftInWindow(cfg.listWindow, now) - 1) : cfg.chunkMin;
+    const budget = Math.min(budgetLeft(mp, cfg, now, 'list'), Math.ceil(cfg.listBudgetPerHour[mp] * mins / 60));
+    if (mins < 2 || budget < 5) continue;
+    const st = listState(mp);
+    const night = nightOf(now);
+    const fresh = st.night === night ? st : { night, done: [], total: 0, finishedAt: null, blockedUntil: 0, limited: 0 };
+    const slow = fresh.limited > 0;
+    const pause = cfg.listPauseMs[mp].map(x => slow ? x * 2 : x) as [number, number];
+    const common = { ...base, marketplace: mp, mode: 'list' as const, budget, maxMs: mins * 60_000, pauseMs: pause };
+    if (mp === 'ozon') {
+      const groups = await ozonTypeIds(cfg);
+      const all = Object.entries(groups).flatMap(([group, ids]) => ids.map(typeId => ({ group, typeId })));
+      if (!all.length) { lastIdleWhy = 'нет дерева категорий Ozon'; continue; }
+      const left = all.filter(t => !fresh.done.includes(t.typeId));
+      if (!left.length) { kvSet(`list:${mp}`, { ...fresh, total: all.length, finishedAt: now }); continue; }
+      kvSet(`list:${mp}`, { ...fresh, total: all.length });
+      return { ...common, ozonTypes: left, company_id: String(process.env.OZON_CLIENT_ID || '').trim(), series: 60, seriesPauseMs: 180_000 };
+    }
+    kvSet(`list:${mp}`, fresh);
+    return { ...common, wbMenus: cfg.categories.map(c => ({ group: c.name, menu: c.wbMenu })), doneKeys: fresh.done, series: 100, seriesPauseMs: 60_000 };
+  }
+
+  // 2. Цены — днём.
+  if (!inWindow(cfg.dayWindow, now)) { lastIdleWhy = 'ночь: цены не проверяем'; return null; }
+  refreshHot(cfg);
+  const plan: { mp: DealMp; tier: 'hot' | 'warm'; overdue: number }[] = [];
+  const today = mskDate(now);
+  for (const mp of ['wb', 'ozon'] as DealMp[]) {
+    const sp = selfPause(mp);
+    if (sp.until > now) continue;
+    if (budgetLeft(mp, cfg, now) < 3) continue;
+    const hotOld = d.prepare('SELECT MIN(COALESCE(checked_at, 0)) t FROM items WHERE mp = ? AND hot = 1').get(mp)?.t;
+    const hotEvery = cfg.hotEveryMin[mp] * 60_000 * (sp.day === today && sp.slow ? 2 : 1);
+    if (hotOld != null && now - Number(hotOld) >= hotEvery) plan.push({ mp, tier: 'hot', overdue: (now - Number(hotOld)) / hotEvery });
+    if (cfg.warmPerDay[mp] > 0) {
+      const [a, b] = cfg.dayWindow.split('-').map(x => { const [h, m] = x.split(':').map(Number); return h * 60 + m; });
+      const warmEvery = (((b - a + 1440) % 1440) || 1440) * 60_000 / cfg.warmPerDay[mp];
+      const warmOld = d.prepare('SELECT MIN(COALESCE(checked_at, 0)) t FROM items WHERE mp = ? AND hot = 0').get(mp)?.t;
+      if (warmOld != null && now - Number(warmOld) >= warmEvery) plan.push({ mp, tier: 'warm', overdue: 0.5 * (now - Number(warmOld)) / warmEvery });
+    }
+  }
+  plan.sort((x, y) => y.overdue - x.overdue);
+  const pick = plan[0];
+  if (!pick) { lastIdleWhy = 'всё проверено вовремя или бюджет часа исчерпан'; return null; }
+  const budget = Math.min(budgetLeft(pick.mp, cfg, now), Math.ceil(cfg.budgetPerHour[pick.mp] * cfg.chunkMin / 60));
+  const limit = budget * ITEMS_PER_REQUEST[pick.mp];
+  const rows = d.prepare('SELECT sku, checked_at FROM items WHERE mp = ? AND hot = ? ORDER BY COALESCE(checked_at, 0) LIMIT ?')
+    .all(pick.mp, pick.tier === 'hot' ? 1 : 0, limit);
+  const due: { sku: string; lastChecked: number | null }[] = rows.map((r: any) => ({ sku: String(r.sku), lastChecked: r.checked_at ?? null }));
+  const skus = dueFirst(due, limit).map(r => r.sku);
+  if (!skus.length) { lastIdleWhy = 'нет товаров для проверки'; return null; }
+  const pause: [number, number] = pick.mp === 'wb' ? [1500, 2500] : [1500, 3500];
+  return { ...base, marketplace: pick.mp, mode: 'prices', tier: pick.tier, skus, budget, maxMs: cfg.chunkMin * 60_000, pauseMs: pause, series: pick.mp === 'ozon' ? 120 : undefined, seriesPauseMs: pick.mp === 'ozon' ? 180_000 : undefined };
+}
+
+/** Пересчитать горячий список (не чаще раза в 30 минут). */
+function refreshHot(cfg: DealsConfig, force = false): void {
+  const d = getDb();
+  if (!d) return;
+  const last = kvGet<number>('hot_at', 0);
+  if (!force && Date.now() - last < 30 * 60_000) return;
+  for (const mp of ['wb', 'ozon'] as DealMp[]) {
+    const all = d.prepare('SELECT sku, sold_week, avg_price, rank, checked_at FROM items WHERE mp = ?').all(mp)
+      .map((r: any) => ({ sku: String(r.sku), soldWeek: r.sold_week ?? null, usual: r.avg_price ?? null, lastChecked: r.checked_at ?? null, rank: r.rank ?? null }));
+    const hot = pickHot(all, cfg.hotSize[mp], cfg);
+    d.exec('BEGIN');
+    try {
+      d.prepare('UPDATE items SET hot = 0 WHERE mp = ?').run(mp);
+      const up = d.prepare('UPDATE items SET hot = 1 WHERE mp = ? AND sku = ?');
+      for (const s of hot) up.run(mp, s);
+      d.exec('COMMIT');
+    } catch (e) { d.exec('ROLLBACK'); console.warn('[deals] горячий список не обновлён:', (e as Error).message); }
+  }
+  kvSet('hot_at', Date.now());
+}
+
+// ─── Приём данных от агента ─────────────────────────────────────────────────
+
+export type ListItemIn = { sku: string; name?: string; brand?: string; seller?: string; photo?: string; category?: string; soldWeek?: number | null; avgPrice?: number | null; rank?: number | null; price?: number | null; qty?: number | null };
+export type PriceIn = { sku: string; price: number | null; qty?: number | null; inStock?: boolean; name?: string; photo?: string; seller?: string; brand?: string };
+
+export type DealsIngest = {
+  marketplace: DealMp; mode: 'list' | 'prices';
+  items?: ListItemIn[]; prices?: PriceIn[];
+  doneKeys?: string[]; totalKeys?: number;
+  requests?: number;
+  /** Кабинет/витрина ответили «слишком часто» — отложить этот вид работы. */
+  rateLimited?: boolean;
+};
+
+export async function ingestDeals(b: DealsIngest, now = Date.now()): Promise<{ saved: number; deals: number; sent: number }> {
+  const d = getDb();
+  if (!d) return { saved: 0, deals: 0, sent: 0 };
+  const mp: DealMp = b.marketplace === 'ozon' ? 'ozon' : 'wb';
+  const cfg = getDealsConfig();
+  const today = mskDate(now);
+  spend(mp, b.mode === 'list' ? 'list' : 'day', Math.max(0, Number(b.requests) || 0), now);
+  let saved = 0, deals = 0;
+
+  if (b.mode === 'list') {
+    const up = d.prepare(`INSERT INTO items(mp, sku, name, brand, seller, photo, category, sold_week, avg_price, rank, list_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      ON CONFLICT(mp, sku) DO UPDATE SET name = COALESCE(excluded.name, name), brand = COALESCE(excluded.brand, brand),
+        seller = COALESCE(excluded.seller, seller), photo = COALESCE(excluded.photo, photo), category = COALESCE(excluded.category, category),
+        sold_week = COALESCE(excluded.sold_week, sold_week), avg_price = COALESCE(excluded.avg_price, avg_price),
+        rank = COALESCE(excluded.rank, rank), list_at = excluded.list_at`);
+    d.exec('BEGIN');
+    try {
+      for (const it of b.items ?? []) {
+        const sku = String(it.sku ?? '').trim();
+        if (!sku) continue;
+        up.run(mp, sku, it.name ?? null, it.brand ?? null, it.seller ?? null, it.photo ?? null, it.category ?? null,
+          it.soldWeek ?? null, it.avgPrice ? Math.round(it.avgPrice) : null, it.rank ?? null, now);
+        if (mp === 'wb' && it.qty != null) d.prepare('INSERT INTO stock(mp, sku, day, qty) VALUES (?, ?, ?, ?) ON CONFLICT DO UPDATE SET qty = excluded.qty').run(mp, sku, today, it.qty);
+        saved++;
+      }
+      d.exec('COMMIT');
+    } catch (e) { d.exec('ROLLBACK'); throw e; }
+    const st = listState(mp);
+    const night = nightOf(now);
+    const cur = st.night === night ? st : { night, done: [], total: 0, finishedAt: null, blockedUntil: 0, limited: 0 };
+    const done = [...new Set([...cur.done, ...(b.doneKeys ?? []).map(String)])];
+    const total = b.totalKeys ?? cur.total;
+    const limited = cur.limited + (b.rateLimited ? 1 : 0);
+    // Отказ «слишком часто» (диспетчер API): 1-й — пауза 10 мин и дальше вдвое медленнее, 2-й — 30 мин, 3-й — ночь закончена.
+    const blockedUntil = !b.rateLimited ? 0 : limited === 1 ? now + 10 * 60_000 : limited === 2 ? now + 30 * 60_000 : now + 12 * 3_600_000;
+    kvSet(`list:${mp}`, { night, done, total, limited, blockedUntil, finishedAt: total > 0 && done.length >= total ? now : cur.finishedAt });
+    if (b.rateLimited) console.warn(`[deals] ${mp}: отказ «слишком часто» при сборе списка (${limited}-й за ночь)${limited >= 3 ? ' — сбор до следующей ночи остановлен' : ''}`);
+    refreshHot(cfg, true);
+    return { saved, deals: 0, sent: 0 };
+  }
+
+  // Цены.
+  const hist = d.prepare('SELECT day, price FROM prices WHERE mp = ? AND sku = ? AND day >= ? ORDER BY day');
+  const from = new Date(now - 31 * 86_400_000).toISOString().slice(0, 10);
+  const lastAlert = d.prepare('SELECT at, price FROM alerts WHERE mp = ? AND sku = ? ORDER BY at DESC LIMIT 1');
+  for (const p of b.prices ?? []) {
+    const sku = String(p.sku ?? '').trim();
+    if (!sku) continue;
+    const item = d.prepare('SELECT * FROM items WHERE mp = ? AND sku = ?').get(mp, sku);
+    if (!item) continue;
+    const price = p.price && p.price > 0 ? Math.round(p.price) : null;
+    d.prepare(`UPDATE items SET checked_at = ?, last_price = COALESCE(?, last_price), last_qty = COALESCE(?, last_qty), in_stock = ?,
+      name = COALESCE(name, ?), photo = COALESCE(photo, ?), seller = COALESCE(seller, ?), brand = COALESCE(brand, ?) WHERE mp = ? AND sku = ?`)
+      .run(now, price, p.qty ?? null, p.inStock === false ? 0 : 1, p.name ?? null, p.photo ?? null, p.seller ?? null, p.brand ?? null, mp, sku);
+    saved++;
+    if (mp === 'wb' && p.qty != null) {
+      d.prepare('INSERT INTO stock(mp, sku, day, qty) VALUES (?, ?, ?, ?) ON CONFLICT DO UPDATE SET qty = excluded.qty').run(mp, sku, today, p.qty);
+      const pts = d.prepare('SELECT day, qty FROM stock WHERE mp = ? AND sku = ? ORDER BY day DESC LIMIT 8').all(mp, sku).map((r: any) => ({ day: r.day, qty: Number(r.qty) }));
+      const est = wbSoldWeekFromStock(pts);
+      if (est != null) d.prepare('UPDATE items SET sold_week = ? WHERE mp = ? AND sku = ?').run(est, mp, sku);
+    }
+    if (!price) continue;
+    const history: DayPrice[] = hist.all(mp, sku, from).map((r: any) => ({ day: r.day, price: Number(r.price) }));
+    const v = judgeDeal(price, history, today, cfg, {
+      fallbackAvg: mp === 'ozon' ? item.avg_price : null,
+      soldWeek: item.sold_week ?? null,
+      inStock: p.inStock,
+    });
+    // Цена дня — самая низкая за день; пишем после решения, чтобы сегодняшняя скидка не вошла в «обычную цену».
+    d.prepare('INSERT INTO prices(mp, sku, day, price) VALUES (?, ?, ?, ?) ON CONFLICT DO UPDATE SET price = MIN(price, excluded.price)').run(mp, sku, today, price);
+    if (!v.deal || !v.usual) continue;
+    const la = lastAlert.get(mp, sku);
+    if (!mayRealert(la ? { at: Number(la.at), price: Number(la.price) } : null, price, now, cfg)) continue;
+    const caption = dealCaption({
+      mp, name: item.name || p.name || sku, brand: item.brand || p.brand, seller: item.seller || p.seller, url: dealUrl(mp, sku), category: item.category,
+      price, usual: v.usual, min30: v.min30, pct: v.pct, soldWeek: item.sold_week ?? null,
+      usualSource: history.filter(h => h.day < today).length >= 3 ? 'history' : 'market', at: now,
+    });
+    let photo = item.photo || p.photo || '';
+    if (!photo && mp === 'wb') { try { const { wbImageUrl } = await import('./wbBasket'); photo = wbImageUrl(Number(sku)); } catch (e) { console.warn('[deals] фото WB:', (e as Error).message); } }
+    d.prepare('INSERT INTO alerts(mp, sku, at, price, usual, pct, caption, photo) VALUES (?, ?, ?, ?, ?, ?, ?, ?)').run(mp, sku, now, price, v.usual, v.pct, caption, photo);
+    deals++;
+  }
+  if (b.rateLimited) {
+    // Отказ витрины (429/403 без капчи): пауза себе 30 мин и до конца дня вдвое реже (диспетчер API). Других агентов не трогаем.
+    kvSet(`selfpause:${mp}`, { until: now + 30 * 60_000, day: today, slow: true });
+    console.warn(`[deals] ${mp}: витрина ответила «слишком часто» — «Скидки» на паузе 30 мин, до конца дня вдвое реже`);
+  }
+  const sent = await sendPendingAlerts();
+  pruneOld(now);
+  return { saved, deals, sent };
+}
+
+function pruneOld(now: number): void {
+  if (now - kvGet<number>('pruned_at', 0) < 86_400_000) return;
+  const d = getDb();
+  const before = new Date(now - 60 * 86_400_000).toISOString().slice(0, 10);
+  d?.prepare('DELETE FROM prices WHERE day < ?').run(before);
+  d?.prepare('DELETE FROM stock WHERE day < ?').run(before);
+  // Товары, которых нет в списке 14 дней (перестали продаваться), — убрать.
+  d?.prepare('DELETE FROM items WHERE list_at < ?').run(now - 14 * 86_400_000);
+  kvSet('pruned_at', now);
+}
+
+// ─── Telegram: группа «Скидки», бот @Naliway_bot ───────────────────────────
+
+/** Номер группы — не секрет; токен бота — DEALS_BOT_TOKEN в .env (тот же бот, что у доктора). */
+export const DEALS_CHAT_ID = Number(process.env.DEALS_CHAT_ID) || -5058922656;
+let sending = false;
+
+async function tg(method: string, body: Record<string, unknown>): Promise<void> {
+  const token = String(process.env.DEALS_BOT_TOKEN || '').trim();
+  if (!token) throw new Error('нет DEALS_BOT_TOKEN');
+  const r = await fetch(`https://api.telegram.org/bot${token}/${method}`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body), signal: AbortSignal.timeout(20_000),
+  });
+  const j: any = await r.json().catch(() => null);
+  if (!j?.ok) {
+    const wait = Number(j?.parameters?.retry_after);
+    throw Object.assign(new Error(`Telegram ${method}: ${j?.description ?? r.status}`), { retryAfter: Number.isFinite(wait) ? wait : 0 });
+  }
+}
+
+/** Отправить накопленные сообщения: не больше 20 за раз, с паузой (лимит Telegram на группу — ~20 в минуту). */
+export async function sendPendingAlerts(): Promise<number> {
+  const d = getDb();
+  if (!d || sending) return 0;
+  sending = true;
+  let n = 0;
+  try {
+    const rows = d.prepare("SELECT * FROM alerts WHERE sent = 0 AND (error IS NULL OR error NOT LIKE 'стоп:%') ORDER BY id LIMIT 20").all();
+    for (const a of rows) {
+      try {
+        if (a.photo) {
+          try { await tg('sendPhoto', { chat_id: DEALS_CHAT_ID, photo: a.photo, caption: a.caption, parse_mode: 'HTML' }); }
+          catch (e: any) { if (e.retryAfter) throw e; await tg('sendMessage', { chat_id: DEALS_CHAT_ID, text: a.caption, parse_mode: 'HTML' }); }
+        } else {
+          await tg('sendMessage', { chat_id: DEALS_CHAT_ID, text: a.caption, parse_mode: 'HTML' });
+        }
+        d.prepare('UPDATE alerts SET sent = 1, error = NULL WHERE id = ?').run(a.id);
+        n++;
+      } catch (e: any) {
+        d.prepare('UPDATE alerts SET error = ? WHERE id = ?').run(String(e.message).slice(0, 300), a.id);
+        console.warn('[deals] сообщение в «Скидки» не отправлено:', e.message);
+        break;   // следующая попытка — со следующим приёмом данных
+      }
+      await new Promise(r => setTimeout(r, 3100));
+    }
+  } finally { sending = false; }
+  return n;
+}
+
+// ─── Сводка для панели и доктора ────────────────────────────────────────────
+
+export function dealsStatus(now = Date.now()) {
+  const d = getDb();
+  if (!d) return { ok: false, error: 'хранилище не открылось' };
+  const cfg = getDealsConfig();
+  const per = (mp: DealMp) => {
+    const r = d.prepare('SELECT COUNT(*) n, SUM(hot) hot, MAX(checked_at) last, MIN(CASE WHEN hot = 1 THEN COALESCE(checked_at, 0) END) hotOld FROM items WHERE mp = ?').get(mp);
+    const st = listState(mp);
+    return {
+      items: Number(r?.n) || 0, hot: Number(r?.hot) || 0, lastCheckedAt: r?.last ?? null, hotOldestAt: r?.hotOld ?? null,
+      list: { night: st.night, done: st.done.length, total: st.total, finishedAt: st.finishedAt, blockedUntil: st.blockedUntil || null, limited: st.limited },
+      budgetLeftThisHour: budgetLeft(mp, cfg, now), selfPauseUntil: selfPause(mp).until || null,
+    };
+  };
+  const dayStart = Date.parse(mskDate(now) + 'T00:00:00+03:00');
+  const a = d.prepare('SELECT COUNT(*) n, SUM(sent) sent FROM alerts WHERE at >= ?').get(dayStart);
+  const unsent = d.prepare('SELECT COUNT(*) n FROM alerts WHERE sent = 0').get();
+  return { ok: true, idleWhy: lastIdleWhy, enabled: cfg.enabled, wb: per('wb'), ozon: per('ozon'), alertsToday: Number(a?.n) || 0, sentToday: Number(a?.sent) || 0, unsent: Number(unsent?.n) || 0, tokenSet: !!String(process.env.DEALS_BOT_TOKEN || '').trim() };
+}
+
+export { DEFAULT_DEALS_CONFIG };

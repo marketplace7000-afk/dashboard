@@ -14,9 +14,10 @@ import { runOzonReviews } from './scenarios/ozonReviews';
 import { runCabinetRecon } from './scenarios/cabinetRecon';
 import { runCompetitorWatch } from './scenarios/competitorWatch';
 import { runSeasonCollect } from './scenarios/seasonCollect';
+import { runDealWatch } from './scenarios/dealWatch';
 import type { AgentTaskType } from '../../shared/agents';
 
-const SUPPORTED: AgentTaskType[] = ['showcase_prices', 'ozon_reviews', 'cabinet_recon', 'competitor_watch', 'season_collect'];
+const SUPPORTED: AgentTaskType[] = ['showcase_prices', 'ozon_reviews', 'cabinet_recon', 'competitor_watch', 'season_collect', 'deal_watch'];
 
 let running = false;
 let stop = false;
@@ -49,6 +50,8 @@ async function tick(): Promise<void> {
       await runCompetitorWatch(task, settings);
     } else if (task.type === 'season_collect') {
       await runSeasonCollect(task, settings);
+    } else if (task.type === 'deal_watch') {
+      await runDealWatch(task, settings);
     } else {
       await api.fail(task.id, { error: `сценарий ${task.type} этим хостом не поддерживается`, retryable: false });
     }

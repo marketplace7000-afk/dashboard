@@ -134,6 +134,18 @@ export async function handleAgentApi(req: VercelRequest, res: VercelResponse, re
     return;
   }
 
+  // «Скидки» (сценарий deal_watch, 17.12.2026): список товаров с продажами и цены → решение «скидка» → Telegram.
+  if (what === 'deals-ingest') {
+    try {
+      const { ingestDeals } = await import('./deals');
+      res.status(200).json({ ok: true, ...(await ingestDeals(b ?? {})) });
+    } catch (e) {
+      console.warn('[deals] приём данных агента:', (e as Error).message);
+      res.status(500).json({ ok: false, error: (e as Error).message });
+    }
+    return;
+  }
+
   // Разведка кабинета (Агент 3, сценарий cabinet_recon) — отчёт о запросах кабинета.
   if (what === 'recon-ingest') {
     const { saveRecon } = await import('./agentRecon');
@@ -146,7 +158,12 @@ export async function handleAgentApi(req: VercelRequest, res: VercelResponse, re
     maintainQueue();
     const name = String(b?.name || 'unknown');
     const types = (Array.isArray(b?.types) ? b.types : []) as AgentTaskType[];
-    const task = claimTask(name, types);
+    let task = claimTask(name, types);
+    // 17.12.2026: рабочих заданий нет — фоновый кусок («Скидки»), только в простой (api/_lib/agentIdle.ts).
+    if (!task) {
+      const { claimIdleTask } = await import('./agentIdle');
+      task = await claimIdleTask(name, types).catch(e => { console.warn('[agents] фоновое задание не выдано:', (e as Error).message); return null; });
+    }
     if (!task) { res.status(204).end(); return; }
     // Дозаполнить параметры showcase_prices списком наших товаров на момент выдачи.
     if (task.type === 'showcase_prices' && !(task.params.skus?.length)) {
@@ -252,6 +269,12 @@ export async function handleAgentsPanel(req: VercelRequest, res: VercelResponse,
   const b = body(req);
 
   if (!what || what === 'live') { res.status(200).json(liveState()); return; }
+  // «Скидки» (17.12.2026): сколько товаров в списке, когда проверены, бюджет часа, сообщения за день, почему агент простаивает.
+  if (what === 'deals') {
+    const { dealsStatus } = await import('./deals');
+    res.status(200).json(dealsStatus());
+    return;
+  }
 
   if (what === 'tasks') {
     if (idStr === undefined) {

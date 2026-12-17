@@ -14,7 +14,7 @@
 
 export type Marketplace = 'wb' | 'ozon';
 
-export type AgentTaskType = 'showcase_prices' | 'competitor_watch' | 'funnel_compare' | 'ozon_reviews' | 'cabinet_recon' | 'season_collect';
+export type AgentTaskType = 'showcase_prices' | 'competitor_watch' | 'funnel_compare' | 'ozon_reviews' | 'cabinet_recon' | 'season_collect' | 'deal_watch';
 
 export type AgentTaskStatus = 'queued' | 'claimed' | 'running' | 'done' | 'failed' | 'cancelled';
 
@@ -76,6 +76,7 @@ export const TASK_TYPE_TITLES: Record<AgentTaskType, string> = {
   ozon_reviews: 'Отзывы Ozon',
   cabinet_recon: 'Разведка кабинета',
   season_collect: 'Сезонность (Ozon, Вордстат)',
+  deal_watch: 'Скидки (поиск)',
 };
 
 export const SCENARIO_STAGES: Record<AgentTaskType, StageDef[]> = {
@@ -123,7 +124,25 @@ export const SCENARIO_STAGES: Record<AgentTaskType, StageDef[]> = {
     { stage: 'ozon_months',  title: 'Ozon: запросы по месяцам',  counted: true  },
     { stage: 'wordstat',     title: 'Вордстат',                  counted: true  },
   ],
+  // «Скидки» (17.12.2026) — ФОНОВОЕ задание: сервер выдаёт его только в простой (см. BACKGROUND_TASK_TYPES).
+  // Один кусок ≤ chunkMin минут: список «кто продаётся» (ночью) или цены горячего списка / остальных.
+  deal_watch: [
+    { stage: 'open',    title: 'Витрина / кабинет',     counted: false },
+    { stage: 'collect', title: 'Цены и продажи',        counted: true  },
+    { stage: 'ingest',  title: 'Отправка в дашборд',    counted: false },
+  ],
 };
+
+/**
+ * Фоновые задания (17.12.2026, правило владельца: агенты делят один Mac, один браузер и один IP).
+ * Их не ставят по расписанию: сервер создаёт кусок работы прямо при запросе хоста, и только если
+ * других заданий в очереди нет и ни одно расписание не стартует в ближайшие минуты
+ * (api/_lib/agentIdle.ts). Кусок короткий, поэтому рабочее задание ждёт не дольше одного куска.
+ * Новый фоновый агент = новый тип здесь + свой планировщик в agentIdle.ts.
+ */
+export const BACKGROUND_TASK_TYPES: AgentTaskType[] = ['deal_watch'];
+/** Приоритет фоновых заданий: ниже любого рабочего (рабочие — 0 и выше). */
+export const BACKGROUND_PRIORITY = -10;
 
 // ─── Настройки по умолчанию (переопределяются в agent_settings из панели) ───
 

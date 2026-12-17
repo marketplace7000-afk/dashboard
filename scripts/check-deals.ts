@@ -98,7 +98,12 @@ check('подпись: проценты, было/сейчас, экраниро
   deals.saveDealsConfig({ mpEnabled: { wb: false, ozon: true } }, msk('2026-12-17T13:33:00'));
   const offWb = await deals.planDealTask(msk('2026-12-17T13:34:00'));
   check('WB выключен в разделе — кусков WB нет', offWb === null || offWb.marketplace === 'ozon', offWb);
-  check('днём — проверка цен горячего списка, кусок 4 мин', day?.mode === 'prices' && day.tier === 'hot' && (day.skus?.includes('111') || day.skus?.includes('222')) === true && day.maxMs === 4 * 60_000, day);
+  // WB: витрина отвечает только странице — агент листает разделы каталога по кругу (не список артикулов).
+  check('днём WB — проверка цен листанием разделов, кусок 4 мин', day?.mode === 'prices' && day.marketplace === 'wb' && (day.wbPaths?.length ?? 0) > 0 && day.pagesPerLeaf === 5 && day.maxMs === 4 * 60_000, day);
+  await deals.ingestDeals({ marketplace: 'wb', mode: 'prices', prices: [], doneKeys: ['/a'], totalKeys: 2, requests: 1 }, msk('2026-12-17T13:35:00'));
+  const next = await deals.planDealTask(msk('2026-12-17T13:36:00'));
+  check('WB: через 1 мин после куска — не сразу снова WB', !next || next.marketplace !== 'wb', next);
+  deals.saveDealsConfig({ mpEnabled: { wb: true, ozon: true } }, msk('2026-12-17T13:30:00'));
   console.log(failed ? `\n✗ ошибок: ${failed}` : '\n✓ «Скидки»: все проверки прошли');
   process.exit(failed ? 1 : 0);
 })().catch(e => { console.error(e); process.exit(1); });

@@ -156,6 +156,8 @@ export type DealTaskParams = {
   skus?: string[];
   /** list Ozon: подкатегории (type_id) по группам, ещё не пройденные этой ночью. */
   ozonTypes?: { group: string; typeId: string }[];
+  /** WB: сколько страниц каталога листать в разделе. */
+  pagesPerLeaf?: number;
   /** list WB: пути в меню витрины (категории владельца) и уже пройденные листья. */
   wbPaths?: { group: string; path: string[] }[];
   doneKeys?: string[];
@@ -173,6 +175,10 @@ export const ITEMS_PER_REQUEST: Record<DealMp, number> = { wb: 100, ozon: 1 };
 /** Следующий кусок работы или null (нечего делать, бюджет исчерпан, не время). Причину «почему нет» — в lastIdleWhy. */
 export let lastIdleWhy = '';
 export function setIdleWhy(why: string): void { lastIdleWhy = why; }
+/** Страниц каталога WB на раздел: при сборе списка и при проверке цен (по 100 товаров, по популярности). */
+const WB_LIST_PAGES = 20, WB_PRICE_PAGES = 5;
+const wbPathsOf = (cfg: DealsConfig) => cfg.categories.filter(c => c.wbPath.length).map(c => ({ group: c.name, path: c.wbPath }));
+
 export async function planDealTask(now = Date.now(), opts: { untilNextScheduleMs?: number | null } = {}): Promise<DealTaskParams | null> {
   const d = getDb();
   if (!d) { lastIdleWhy = 'хранилище не открылось'; return null; }
@@ -210,7 +216,7 @@ export async function planDealTask(now = Date.now(), opts: { untilNextScheduleMs
       return { ...common, ozonTypes: left, company_id: String(process.env.OZON_CLIENT_ID || '').trim(), series: 60, seriesPauseMs: 180_000 };
     }
     kvSet(`list:${mp}`, fresh);
-    return { ...common, wbPaths: cfg.categories.filter(c => c.wbPath.length).map(c => ({ group: c.name, path: c.wbPath })), doneKeys: fresh.done, series: 100, seriesPauseMs: 60_000 };
+    return { ...common, wbPaths: wbPathsOf(cfg), doneKeys: fresh.done, pagesPerLeaf: WB_LIST_PAGES, series: 100, seriesPauseMs: 60_000 };
   }
 
   // 2. Цены — днём.
@@ -222,8 +228,15 @@ export async function planDealTask(now = Date.now(), opts: { untilNextScheduleMs
     const sp = selfPause(mp);
     if (sp.until > now) continue;
     if (budgetLeft(mp, cfg, now) < 3) continue;
+    const slowK = sp.day === today && sp.slow ? 2 : 1;
+    if (mp === 'wb') {
+      // WB идёт по разделам по кругу (см. ниже): следующий кусок — через 2 мин после прошлого, срочность растёт за hotEveryMin.
+      const last = kvGet<number>('wb_last_at', 0);
+      if (now - last >= 2 * 60_000 * slowK) plan.push({ mp, tier: 'hot', overdue: (now - last) / (cfg.hotEveryMin.wb * 60_000 * slowK) });
+      continue;
+    }
     const hotOld = d.prepare('SELECT MIN(COALESCE(checked_at, 0)) t FROM items WHERE mp = ? AND hot = 1').get(mp)?.t;
-    const hotEvery = cfg.hotEveryMin[mp] * 60_000 * (sp.day === today && sp.slow ? 2 : 1);
+    const hotEvery = cfg.hotEveryMin[mp] * 60_000 * slowK;
     if (hotOld != null && now - Number(hotOld) >= hotEvery) plan.push({ mp, tier: 'hot', overdue: (now - Number(hotOld)) / hotEvery });
     if (cfg.warmPerDay[mp] > 0) {
       const [a, b] = cfg.dayWindow.split('-').map(x => { const [h, m] = x.split(':').map(Number); return h * 60 + m; });
@@ -244,6 +257,15 @@ export async function planDealTask(now = Date.now(), opts: { untilNextScheduleMs
   const skus = dueFirst(due, limit).map(r => r.sku);
   if (!skus.length) { lastIdleWhy = 'нет товаров для проверки'; return null; }
   const pause: [number, number] = pick.mp === 'wb' ? [1500, 2500] : [1500, 3500];
+  if (pick.mp === 'wb') {
+    // 17.12: витрина WB отвечает только на запросы самой страницы — агент листает страницы каталога
+    // (по популярности, с фильтром цены) и читает их ответы. Разделы идут по кругу; на каждом — первые страницы,
+    // где и стоят товары с продажами. Цены приходят сразу по 100 товаров со страницы.
+    const round = kvGet<{ done: string[]; total: number }>('wbround', { done: [], total: 0 });
+    if (round.total > 0 && round.done.length >= round.total) { round.done = []; kvSet('wbround', round); }
+    return { ...base, marketplace: 'wb', mode: 'prices', tier: pick.tier, wbPaths: wbPathsOf(cfg), doneKeys: round.done, pagesPerLeaf: WB_PRICE_PAGES,
+      budget, maxMs: chunk * 60_000, pauseMs: pause };
+  }
   return { ...base, marketplace: pick.mp, mode: 'prices', tier: pick.tier, skus, budget, maxMs: chunk * 60_000, pauseMs: pause, series: pick.mp === 'ozon' ? 120 : undefined, seriesPauseMs: pick.mp === 'ozon' ? 180_000 : undefined };
 }
 
@@ -367,6 +389,11 @@ export async function ingestDeals(b: DealsIngest, now = Date.now()): Promise<{ s
     if (!photo && mp === 'wb') { try { const { wbImageUrl } = await import('./wbBasket'); photo = wbImageUrl(Number(sku)); } catch (e) { console.warn('[deals] фото WB:', (e as Error).message); } }
     d.prepare('INSERT INTO alerts(mp, sku, at, price, usual, pct, caption, photo) VALUES (?, ?, ?, ?, ?, ?, ?, ?)').run(mp, sku, now, price, v.usual, v.pct, caption, photo);
     deals++;
+  }
+  if (mp === 'wb') kvSet('wb_last_at', now);
+  if (mp === 'wb' && b.doneKeys?.length) {
+    const round = kvGet<{ done: string[]; total: number }>('wbround', { done: [], total: 0 });
+    kvSet('wbround', { done: [...new Set([...round.done, ...b.doneKeys.map(String)])], total: b.totalKeys ?? round.total });
   }
   if (b.rateLimited) {
     // Отказ витрины (429/403 без капчи): пауза себе 30 мин и до конца дня вдвое реже (диспетчер API). Других агентов не трогаем.

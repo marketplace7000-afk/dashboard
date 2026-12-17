@@ -23,7 +23,7 @@ const OZ_PAGE = 'https://seller.ozon.ru/app/analytics/what-to-sell/ozon-bestsell
 
 type P = {
   marketplace: 'wb' | 'ozon'; mode: 'list' | 'prices'; tier?: 'hot' | 'warm'; skus?: string[];
-  ozonTypes?: { group: string; typeId: string }[]; wbPaths?: { group: string; path: string[] }[]; doneKeys?: string[];
+  ozonTypes?: { group: string; typeId: string }[]; wbPaths?: { group: string; path: string[] }[]; doneKeys?: string[]; pagesPerLeaf?: number;
   company_id?: string; minPrice: number; maxPrice: number; minSoldWeek: number;
   budget: number; maxMs: number; pauseMs: [number, number]; series?: number; seriesPauseMs?: number;
 };
@@ -150,35 +150,55 @@ async function wbLeaves(page: Page, paths: { group: string; path: string[] }[]):
 }
 
 /** Открыть раздел каталога и взять его запрос списка товаров (адрес и заголовки — только в памяти). */
-async function captureCatalogReq(page: Page, url: string): Promise<{ url: string; headers: Record<string, string> } | null> {
-  let req: { url: string; headers: Record<string, string> } | null = null;
-  const on = (rq: any) => {
-    const u = rq.url();
-    if (req || !/__internal\/(u-search|catalog)\//.test(u) || !/resultset=catalog|\/catalog\?/.test(u) || /filters/.test(u)) return;
-    void rq.allHeaders().then((h: Record<string, string>) => {
-      if (req) return;
-      const keep: Record<string, string> = {};
-      for (const [k, v] of Object.entries(h)) if (!/^(:|host|cookie|content-length|accept-encoding|connection|sec-|user-agent|referer)/i.test(k)) keep[k] = v;
-      req = { url: u, headers: keep };
-    }).catch(() => {});
+type WbProd = { id: string; name?: string; brand?: string; supplier?: string; price: number | null; qty: number | null };
+
+/**
+ * Листать раздел каталога WB так, как это делает человек: открыть страницу (по популярности, с фильтром цены
+ * в адресе), прокручивать вниз и читать ответы, которые получает САМА страница. Свои запросы к витрине WB
+ * не шлём: с 17.12 она отвечает только на запросы страницы (подпись защиты), а подделывать её мы не будем.
+ * Каждая страница ответа (до 100 товаров) — один запрос в бюджете. Возвращает, дошли ли до конца раздела.
+ */
+async function wbBrowse(page: Page, leafUrl: string, p: P, pace: Pacer, maxPages: number,
+  onPage: (prods: WbProd[], n: number) => Promise<void>): Promise<{ pages: number; ended: boolean }> {
+  const got: { status: number; prods: WbProd[] }[] = [];
+  const on = (r: any) => {
+    const u = r.url();
+    if (!/__internal\/(u-search|catalog)\//.test(u) || !/resultset=catalog/.test(u)) return;
+    void (async () => {
+      let j: any = null;
+      try { j = await r.json(); } catch (e) { j = null; /* пустое тело — отказ витрины, его видно по статусу */ }
+      const ps: any[] = (j && (j.products || (j.data && j.data.products))) || [];
+      got.push({ status: r.status(), prods: ps.map(x => {
+        const sz = (x.sizes || []).find((z: any) => z.price) || {};
+        return { id: String(x.id), name: x.name, brand: x.brand, supplier: x.supplier, price: sz.price ? Math.round(sz.price.product / 100) : null, qty: x.totalQuantity ?? null };
+      }) });
+    })();
   };
-  page.on('request', on);
+  page.on('response', on);
+  let pages = 0, ended = false;
   try {
-    await open(page, `https://www.wildberries.ru${url}`);
-    for (let i = 0; i < 12 && !req; i++) await sleep(1000);
-  } finally { page.off('request', on); }
-  return req;
+    const q = `sort=popular&priceU=${Math.round(p.minPrice * 0.7) * 100};${p.maxPrice * 100}`;
+    await open(page, `https://www.wildberries.ru${leafUrl}${leafUrl.includes('?') ? '&' : '?'}${q}`);
+    let seen = 0;
+    while (pages < maxPages && pace.canGo) {
+      // Ждём ответ страницы на текущую порцию; первую — до 10 с, следующие — плавно прокручивая вниз, как человек
+      // (рывок сразу в конец страница не замечает): шаг 1200 px раз в 0,7 с, не дольше 25 с.
+      if (seen === 0) { for (let i = 0; i < 20 && got.length <= seen; i++) await sleep(500); }
+      else for (let i = 0; i < 36 && got.length <= seen; i++) { await page.evaluate('window.scrollBy(0, 1200)').catch(() => {}); await sleep(700); }
+      if (got.length <= seen) {
+        if (looksLikeChallenge(page.url(), await bodyText(page))) throw new Stop('captcha', 'показал проверку «не робот»');
+        ended = pages > 0; break;   // страница больше не подгружает — раздел кончился (или пуст)
+      }
+      const r = got[seen++];
+      await pace.next();
+      if (r.status === 429 || r.status === 403) throw new Stop('limited', `витрина WB: «слишком часто» (${r.status})`);
+      pages++;
+      if (r.prods.length) await onPage(r.prods, pages);
+      if (r.prods.length < 100) { ended = true; break; }
+    }
+  } finally { page.off('response', on); }
+  return { pages, ended };
 }
-
-const WB_CATALOG_PAGE = (url: string, headers: Record<string, string>) => `(async () => {
-  const r = await fetch(${JSON.stringify(url)}, { credentials: 'include', headers: ${JSON.stringify(headers)} });
-  const t = await r.text(); let j = null; try { j = JSON.parse(t); } catch (e) {}
-  const ps = (j && (j.products || (j.data && j.data.products))) || [];
-  return { status: r.status, items: ps.map(p => { const sz = (p.sizes || []).find(s => s.price) || {}; return { id: p.id, name: p.name, brand: p.brand, supplier: p.supplier,
-    price: sz.price ? Math.round(sz.price.product / 100) : null, qty: p.totalQuantity, feedbacks: p.feedbacks }; }) };
-})()`;
-
-const withParam = (url: string, k: string, v: string) => { const u = new URL(url); u.searchParams.set(k, v); return u.toString(); };
 
 async function wbList(task: AgentTask, page: Page, p: P, pace: Pacer): Promise<string> {
   await open(page, 'https://www.wildberries.ru/');
@@ -190,29 +210,22 @@ async function wbList(task: AgentTask, page: Page, p: P, pace: Pacer): Promise<s
   let doneLeaves = leaves.length - left.length, kept = 0;
   for (const leaf of left) {
     if (!pace.canGo) break;
-    const cap = await captureCatalogReq(page, leaf.url);
-    await pace.next();
-    if (!cap) { await api.log(task.id, 'warn', `WB «${leaf.name}»: страница не сделала запрос списка — раздел пропущен`); continue; }
     const items: any[] = [];
-    let finished = false;
-    for (let n = 1; n <= 60 && pace.canGo; n++) {
-      // Сортировка «по популярности» и фильтр цены в копейках (как в адресе страницы при выборе цены).
-      let u = withParam(withParam(cap.url, 'page', String(n)), 'sort', 'popular');
-      u = withParam(u, 'priceU', `${Math.round(p.minPrice * 0.7) * 100};${p.maxPrice * 100}`);
-      const r = await page.evaluate(WB_CATALOG_PAGE(u, cap.headers)) as { status: number; items: any[] };
-      await pace.next();
-      if (r.status === 429 || r.status === 403) {
-        await api.dealsIngest({ marketplace: 'wb', mode: 'list', items, doneKeys: [], requests: pace.take(), rateLimited: true });
-        throw new Stop('limited', `витрина WB: «слишком часто» (${r.status})`);
-      }
-      if (!r.items.length) { finished = true; break; }
-      r.items.forEach((x, i) => {
-        if (!x.id || !x.price || x.price < p.minPrice * 0.7 || x.price > p.maxPrice) return;
-        items.push({ sku: String(x.id), name: x.name, brand: x.brand, seller: x.supplier, category: `${leaf.group} · ${leaf.name}`,
-          rank: (n - 1) * 100 + i + 1, qty: x.qty ?? null, price: x.price });
+    let res: { pages: number; ended: boolean };
+    try {
+      res = await wbBrowse(page, leaf.url, p, pace, p.pagesPerLeaf ?? 20, async (prods, n) => {
+        prods.forEach((x, i) => {
+          if (!x.id || !x.price || x.price < p.minPrice * 0.7 || x.price > p.maxPrice) return;
+          items.push({ sku: x.id, name: x.name, brand: x.brand, seller: x.supplier, category: `${leaf.group} · ${leaf.name}`, rank: (n - 1) * 100 + i + 1, qty: x.qty, price: x.price });
+        });
       });
+    } catch (e) {
+      if (e instanceof Stop && e.kind === 'limited') await api.dealsIngest({ marketplace: 'wb', mode: 'list', items, doneKeys: [], requests: pace.take(), rateLimited: true });
+      throw e;
     }
-    if (pace.canGo) finished = true;   // дошли до 60 страниц — дальше товары почти без продаж
+    if (!res.pages) await api.log(task.id, 'warn', `WB «${leaf.name}»: страница каталога не показала товаров — раздел пропущен`);
+    // Раздел пройден, если страница кончилась или прошли все положенные страницы (дальше товары почти без продаж).
+    const finished = res.ended || res.pages >= (p.pagesPerLeaf ?? 20) || !res.pages;
     const r = await api.dealsIngest({ marketplace: 'wb', mode: 'list', items, doneKeys: finished ? [leaf.key] : [], totalKeys: leaves.length, requests: pace.take() });
     if (!r) throw new Error('дашборд не принял список WB');
     kept += items.length;
@@ -223,65 +236,36 @@ async function wbList(task: AgentTask, page: Page, p: P, pace: Pacer): Promise<s
   return `WB: список — разделов ${doneLeaves} из ${leaves.length}, товаров ${kept}`;
 }
 
-// ─── Цены: WB пачками, Ozon по одной ────────────────────────────────────────
+// ─── Цены: WB по страницам каталога, Ozon по одной ──────────────────────────
 
-const WB_CARDS_REQ = (url: string, headers: Record<string, string>, ids: string[]) => `(async () => {
-  const u = ${JSON.stringify(url)}.replace(/([?&])nm=[^&]*/, '$1nm=' + ${JSON.stringify(ids.join(';'))});
-  const r = await fetch(u, { credentials: 'include', headers: ${JSON.stringify(headers)} });
-  let j = null; try { j = await r.json(); } catch (e) {}
-  const ps = (j && (j.products || (j.data && j.data.products))) || [];
-  return { status: r.status, cards: ps.map(p => { const sz = (p.sizes || []).find(s => s.price) || {}; return { id: String(p.id), name: p.name, brand: p.brand, supplier: p.supplier,
-    price: sz.price ? Math.round(sz.price.product / 100) : null, qty: p.totalQuantity }; }) };
-})()`;
-
+/** Цены WB: те же страницы каталога (первые pagesPerLeaf), разделы по кругу — сервер помнит, какие пройдены. */
 async function wbPrices(task: AgentTask, page: Page, p: P, pace: Pacer): Promise<string> {
-  const skus = p.skus ?? [];
-  if (!skus.length) return 'WB: нечего проверять';
-  // Адрес и заголовки запроса карточек — из собственного запроса страницы товара.
-  let req: { url: string; headers: Record<string, string> } | null = null;
-  const on = (rq: any) => {
-    if (req || !/__internal\/card\/cards\/v4\/detail/.test(rq.url())) return;
-    void rq.allHeaders().then((h: Record<string, string>) => {
-      if (req) return;
-      const keep: Record<string, string> = {};
-      for (const [k, v] of Object.entries(h)) if (!/^(:|host|cookie|content-length|accept-encoding|connection|sec-|user-agent|referer)/i.test(k)) keep[k] = v;
-      req = { url: rq.url(), headers: keep };
-    }).catch(() => {});
-  };
-  page.on('request', on);
-  try { await open(page, `https://www.wildberries.ru/catalog/${skus[0]}/detail.aspx`); for (let i = 0; i < 15 && !req; i++) await sleep(1000); }
-  finally { page.off('request', on); }
-  await pace.next();
-  if (!req) throw new Error('витрина WB не сделала запрос карточки');
-  const r0 = req as { url: string; headers: Record<string, string> };
-  let batch = 100, i = 0, checked = 0, deals = 0;
-  let out: any[] = [];
-  const flush = async () => {
-    if (!out.length) return;
-    const r = await api.dealsIngest({ marketplace: 'wb', mode: 'prices', prices: out, requests: pace.take() }); out = [];
-    if (!r) throw new Error('дашборд не принял цены WB');
-    deals += r.deals;
-  };
-  while (i < skus.length && pace.canGo) {
-    const ids = skus.slice(i, i + batch);
-    const r = await page.evaluate(WB_CARDS_REQ(r0.url, r0.headers, ids)) as { status: number; cards: any[] };
-    await pace.next();
-    if (r.status === 429 || r.status === 403) { await flush(); await api.dealsIngest({ marketplace: 'wb', mode: 'prices', prices: [], requests: 0, rateLimited: true }); throw new Stop('limited', `витрина WB: «слишком часто» (${r.status})`); }
-    // Пачку в 100 витрина не приняла — дальше по 40 (как у агента «Конкуренты»).
-    if (r.status !== 200 || (!r.cards.length && batch > 40)) { if (batch > 40) { batch = 40; continue; } i += ids.length; continue; }
-    const got = new Map(r.cards.map(c => [c.id, c]));
-    for (const id of ids) {
-      const c = got.get(id);
-      // Номер не вернулся — товар скрыт или кончился: это «нет в наличии», цену не трогаем.
-      out.push(c ? { sku: id, price: c.price, qty: c.qty ?? null, inStock: (c.qty ?? 1) > 0 && !!c.price, name: c.name, brand: c.brand, seller: c.supplier } : { sku: id, price: null, inStock: false });
+  await open(page, 'https://www.wildberries.ru/');
+  const { leaves } = await wbLeaves(page, p.wbPaths ?? []);
+  if (!leaves.length) throw new Error('в меню WB не найдены разделы выбранных категорий');
+  const done = new Set(p.doneKeys ?? []);
+  const left = leaves.filter(l => !done.has(l.key));
+  let checked = 0, deals = 0, passed = 0;
+  for (const leaf of (left.length ? left : leaves)) {
+    if (!pace.canGo) break;
+    const prices: any[] = [];
+    let res: { pages: number; ended: boolean };
+    try {
+      res = await wbBrowse(page, leaf.url, p, pace, p.pagesPerLeaf ?? 5, async (prods) => {
+        for (const x of prods) prices.push({ sku: x.id, price: x.price, qty: x.qty, inStock: (x.qty ?? 1) > 0 && !!x.price, name: x.name, brand: x.brand, seller: x.supplier });
+      });
+    } catch (e) {
+      if (e instanceof Stop && e.kind === 'limited') await api.dealsIngest({ marketplace: 'wb', mode: 'prices', prices, requests: pace.take(), rateLimited: true });
+      throw e;
     }
-    i += ids.length; checked += ids.length;
-    if (out.length >= 300) await flush();
-    const st = await api.progress(task.id, stage(1, `WB: цены ${checked} из ${skus.length}`, { items_done: checked, items_total: skus.length }));
+    const finished = res.ended || res.pages >= (p.pagesPerLeaf ?? 5) || !res.pages;
+    const r = await api.dealsIngest({ marketplace: 'wb', mode: 'prices', prices, doneKeys: finished ? [leaf.key] : [], totalKeys: leaves.length, requests: pace.take() });
+    if (!r) throw new Error('дашборд не принял цены WB');
+    checked += r.saved; deals += r.deals; if (finished) passed++;
+    const st = await api.progress(task.id, stage(1, `WB: разделов ${passed}, цен товаров из списка ${checked}`, { items_done: passed, items_total: left.length || leaves.length }));
     if (st === 'cancelled') throw new Stop('cancelled', 'отменено');
   }
-  await flush();
-  return `WB: проверено цен ${checked} из ${skus.length} (${p.tier === 'hot' ? 'горячий список' : 'остальные'}), скидок ${deals}`;
+  return `WB: разделов ${passed}, проверено цен ${checked} (${p.tier === 'hot' ? 'горячий список' : 'остальные'}), скидок ${deals}`;
 }
 
 async function ozonPrices(task: AgentTask, page: Page, p: P, pace: Pacer): Promise<string> {

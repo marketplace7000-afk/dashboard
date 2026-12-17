@@ -17,7 +17,7 @@ import { mskDate } from './mskDate';
 import { mkdirSync } from 'node:fs';
 import { createHash, timingSafeEqual } from 'node:crypto';
 import {
-  DEFAULT_AGENT_SETTINGS, SCENARIO_STAGES, TASK_TYPE_TITLES,
+  DEFAULT_AGENT_SETTINGS, SCENARIO_STAGES, TASK_TYPE_TITLES, BACKGROUND_TASK_TYPES,
   type AgentSettings, type AgentTask, type AgentTaskType, type AgentTaskStatus,
   type AgentProgress, type AgentRunLevel, type Marketplace, type PauseReason,
 } from '../../shared/agents';
@@ -326,7 +326,9 @@ export function failTask(id: number, error: string, retryable: boolean, pause?: 
     addRun(id, 'warn', `запоздалая ошибка проигнорирована (задача уже «${t.status}»): ${error}`);
     return t;
   }
-  const retry = retryable && t.attempts < t.max_attempts && !pause;
+  // Фоновый кусок («Скидки») не повторяем: сервер спланирует новый по свежим данным. Прерванный кусок
+  // (смотритель Mac обновил агента посреди него, 17.12.2026) иначе вернулся бы со старым планом.
+  const retry = retryable && t.attempts < t.max_attempts && !pause && !BACKGROUND_TASK_TYPES.includes(t.type);
   if (retry) {
     d.prepare(`UPDATE agent_tasks SET status='queued', claimed_by=NULL, claimed_at=NULL, error=?, scheduled_for=? WHERE id=?`)
       .run(String(error).slice(0, 500), now() + 5 * 60_000, id);

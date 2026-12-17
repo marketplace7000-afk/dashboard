@@ -809,3 +809,17 @@ export function planForPurchase(month: string): Map<string, { status: string; qt
   for (const [a, s] of st) if (!out.has(a)) out.set(a, { status: s, qty: 0, isNew: s === 'Новинка' });
   return out;
 }
+
+/**
+ * Для очереди «Закупок» (17.12.2026): маржинальная прибыль ₽ и заказы по артикулу и площадке за последние
+ * `months` полных месяцев — из отчёта финансиста (листы ABC_Ozon и АБС_WB_артикулы, уже в plan_fin).
+ * Одна цифра — один источник: маржу здесь не пересчитываем.
+ */
+export function marginForPurchase(today: string, months = 3): { months: string[]; rows: { mp: PlanMp; article: string; margin: number; orders: number }[]; error: string } {
+  ensureFinance();
+  const cur = today.slice(0, 7);
+  const list = Array.from({ length: months }, (_, i) => shiftMonth(cur, -(months - i)));
+  const rows = (getDb().prepare(`SELECT mp, article, sum(margin_rub) m, sum(orders) o FROM plan_fin WHERE month IN (${list.map(() => '?').join(',')}) GROUP BY mp, article`).all(...list) as any[])
+    .map(r => ({ mp: r.mp as PlanMp, article: String(r.article).toUpperCase(), margin: Number(r.m) || 0, orders: Number(r.o) || 0 }));
+  return { months: list, rows, error: metaGet('fin:error') || '' };
+}

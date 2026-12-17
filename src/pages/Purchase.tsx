@@ -15,6 +15,7 @@ type Resp = {
   rates: { usd: number; cny: number; source: 'owner' | 'cbr' | 'none'; date: string };
   leadDefault: number; leadSamples: number; rows: PurchaseRow[]; totals: PurchaseTotals; lots: TransitLot[]; failed: string[]; notes: string[]; money: MoneyCheck | null; minBalance: number;
   seasonUsed?: { category: string; wb: number[]; ozon: number[]; trendFrom: string; products: number }[];
+  marginMonths?: string; seasonAt?: string;
 };
 type Filter = 'order' | 'all' | 'ok' | 'turn' | 'skip';
 /** Много денег в товаре (≥ порога из настроек) — вкладка «Увеличить оборачиваемость». Архив тоже: его как раз надо распродать. */
@@ -29,7 +30,8 @@ const skipNote = (r: PurchaseRow) =>
 
 const nf0 = new Intl.NumberFormat('ru-RU', { maximumFractionDigits: 0 });
 const nf1 = new Intl.NumberFormat('ru-RU', { maximumFractionDigits: 1 });
-const rub = (v: number) => (v ? `${nf0.format(v)} ₽` : '–');
+const nf2 = new Intl.NumberFormat('ru-RU', { maximumFractionDigits: 2, minimumFractionDigits: 2 });
+const rub = (v: number) => (v ? `${nf0.format(v)} ₽` : '–');
 const mln = (v: number) => `${(v / 1e6).toLocaleString('ru-RU', { maximumFractionDigits: 1, minimumFractionDigits: 1 })} млн ₽`;
 const ddmm = (d: string) => (d ? `${d.slice(8, 10)}.${d.slice(5, 7)}` : '–');
 const MONTHS = ['янв', 'фев', 'мар', 'апр', 'май', 'июн', 'июл', 'авг', 'сен', 'окт', 'ноя', 'дек'];
@@ -99,7 +101,7 @@ function PurchaseBuy() {
       if (filter === 'skip') return r.signal === 'skip';
       if (filter === 'turn') return heavy(r, data?.settings.turnMin ?? 100_000);
       return r.signal !== 'skip';   // «Все» — без архива
-    }).sort((a, b) => (filter === 'order' ? (a.daysToOrder ?? 1e9) - (b.daysToOrder ?? 1e9)   // «К заказу» — сначала самое срочное
+    }).sort((a, b) => (filter === 'order' || filter === 'all' ? (b.priority?.score ?? 0) - (a.priority?.score ?? 0)   // 17.12: по очереди прибыли — выше тот, кто больше зарабатывает
       : filter === 'turn' ? b.stockMoney - a.stockMoney : 0));                                     // «Оборачиваемость» — где больше денег
   }, [data, filter, q]);
 
@@ -158,7 +160,7 @@ function PurchaseBuy() {
             <thead>
               <tr>
                 <th>Товар</th>
-                <th className="num">Продаж в день</th>
+                <th className="num" title="Продаж в день и маржинальная прибыль в день; буква — класс ABC, № — место в очереди закупки">В день</th>
                 <th className="num">Есть сейчас</th>
                 <th className="num">Едет из Китая</th>
                 <th className="num">Хватит, дней</th>
@@ -182,23 +184,23 @@ function PurchaseBuy() {
                           <div className="muted pur-art">{r.articles.join(' · ')}{r.planStatus && r.planStatus !== 'Рабочий' && <span className={`chip pur-st ${r.planStatus === 'Новинка' ? 'new' : 'out'}`}>{r.planStatus}</span>}{filter !== 'turn' && heavy(r, data.settings.turnMin ?? 100_000) && <span className="chip pur-st heavy" title="Много денег в товаре — см. «Увеличить оборачиваемость»">{mln(r.stockMoney)} в товаре</span>}</div>
                         </div>
                       </div></td>
-                      <td className="num">{r.ratePerDay ? nf1.format(r.ratePerDay) : '–'}{r.rateBasis === 'plan' && <div className="muted pur-sub">по плану</div>}</td>
-                      <td className="num">{nf0.format(r.stockFf + r.stockFbo)}<div className="muted pur-sub">FBS {nf0.format(r.stockFf)} · FBO {nf0.format(r.stockFbo)}</div>{r.returning && <div className="muted pur-sub" title="Возвраты покупателей, которые сейчас едут обратно (на склады площадок или к нам). Уже входят в остаток, кроме 3 % на брак.">в т.ч. возвраты в пути {nf0.format(r.returning.wb + r.returning.ozon + r.returning.toUs)}</div>}</td>
+                      <td className="num">{r.ratePerDay ? `${nf1.format(r.ratePerDay)} шт.` : '–'}{r.rateBasis === 'plan' && <div className="muted pur-sub">по плану</div>}{r.priority?.place ? <><div className="pur-sub">{rub(r.priority.profitDay)}</div><div className="pur-sub"><span className={`chip pur-abc ${r.priority.abc}`}>{r.priority.abc}</span> № {r.priority.place}{r.priority.est ? " · оценка" : ""}</div></> : null}</td>
+                      <td className="num">{nf0.format(r.stockFf + r.stockFbo)}<div className="muted pur-sub">FBS {nf0.format(r.stockFf)} · FBO {nf0.format(r.stockFbo)}</div>{r.returning && <div className="muted pur-sub" title="Возвраты покупателей, которые сейчас едут обратно (на склады площадок или к нам). Уже входят в остаток, кроме 3 % на брак.">возвраты в пути {nf0.format(r.returning.wb + r.returning.ozon + r.returning.toUs)}</div>}</td>
                       <td className="num">{r.transit ? nf0.format(r.transit) : '–'}{etas.length > 0 && <div className="muted pur-sub">≈ {ddmm(etas[0])}</div>}</td>
                       <td className="num">{r.daysOnHand ?? '–'}{r.transit > 0 && r.daysTotal !== null && <div className="muted pur-sub">с едущим {r.daysTotal}</div>}</td>
-                      <td><span className={`pur-sig ${sig.cls}`}>{sig.label}</span><div className="pur-sub">{whenText(r)}</div>{r.gap && <div className="pur-sub bad">не будет с {ddmm(r.gap.from)} до {ddmm(r.gap.to)}</div>}</td>
+                      <td><span className={`pur-sig ${sig.cls}`}>{sig.label}</span><div className="pur-sub">{whenText(r)}</div>{r.gap && <div className="pur-sub bad">не будет с {ddmm(r.gap.from)} до {ddmm(r.gap.to)}</div>}{!r.gap && r.outGap && <div className="pur-sub bad">кончится {ddmm(r.outGap.from)}, новая партия ≈ {ddmm(r.outGap.to)}</div>}</td>
                       {filter === 'turn' ? (
                         <td className="num"><b className={r.daysOnHand != null && r.daysOnHand > 60 ? 'bad' : ''}>{rub(r.stockMoney)}</b>
                           <div className="pur-sub">{r.daysOnHand == null ? 'продаж нет' : `продастся за ${r.daysOnHand >= 999 ? '999+' : r.daysOnHand} дн.`}</div>
                           {r.transitMoney > 0 && <div className="muted pur-sub">+ {rub(r.transitMoney)} в пути</div>}</td>
-                      ) : <td className="num">{r.qty ? `${nf0.format(r.qty)} шт.` : '–'}{r.qty > 0 && <div className="pur-sub">{rub(r.sumFactory + r.sumLogistics)}</div>}{r.boxQty > 1 && r.qty > 0 && <div className="muted pur-sub">коробка {r.boxQty}</div>}</td>}
+                      ) : <td className="num">{r.qty ? `${nf0.format(r.qty)} шт.` : '–'}{r.qty > 0 && <div className="pur-sub">{rub(r.sumFactory + r.sumLogistics)}</div>}{r.batches?.length > 1 && <div className="muted pur-sub">{r.batches.length} партии по ~{nf0.format(r.batches[0].qty)}</div>}{r.boxQty > 1 && r.qty > 0 && <div className="muted pur-sub">коробка {r.boxQty}</div>}</td>}
                       <td onClick={e => e.stopPropagation()}>
                         <label className="pur-skip" title="Архив: не предлагать к заказу, не считать в деньгах и в утренней сводке"><input type="checkbox" checked={r.skip} onChange={e => void toggleSkip(r.key, e.target.checked)} /> </label>
                         {skipNote(r) && <div className="muted pur-sub">{skipNote(r)}</div>}
                       </td>
                     </tr>
                     {isOpen && (
-                      <tr className="pur-detail"><td colSpan={8}><RowDetail r={r} /></td></tr>
+                      <tr className="pur-detail"><td colSpan={8}><RowDetail r={r} marginMonths={data.marginMonths ?? ""} /></td></tr>
                     )}
                   </Fragment>
                 );
@@ -212,6 +214,7 @@ function PurchaseBuy() {
       <LotsCard lots={data.lots} />
 
       <div className="muted pur-foot">
+        Порядок — по маржинальной прибыли в день (отчёт финансиста ABC{data.marginMonths ? ` за ${data.marginMonths}` : ""} × нынешние продажи) с поправкой на отдачу вложенного рубля: мало продаж или прибыли — ниже, даже если кончается. Деньги при нехватке — тоже в этом порядке. Закупки, уже стоящие в календаре «Финансов», учтены как заказанные. Сезонность обновляется сама 1-го и 16-го{data.seasonAt ? ` (последний раз ${ddmm(data.seasonAt.slice(0, 10))})` : ""}.{" "}
         Продажи — факт за 7 и 30 дней (WB и Ozon; WB Global закрыт и не считается), дни без остатка не считаются. Возвраты покупателей, которые едут обратно, входят в остаток (кроме 3 % на брак). FBS годится любой площадке,
         FBO продаётся только на своей. Партии должно хватать на {data.settings.coverDays} дн. после прихода + {data.settings.safetyDays} дн. запаса.
         Срок «оплата → ФФ» — по трекеру закупщика ({data.leadSamples} доставок), у товара свой, если доставок ≥ 2.
@@ -222,27 +225,77 @@ function PurchaseBuy() {
   );
 }
 
-/** Раскрытый товар (21.11 вечер, как в «Финансах»): серая панель, белые блоки — продажи, деньги, партии, пояснения. */
-function RowDetail({ r }: { r: PurchaseRow }) {
-  const mp = (label: string, rate: number, fbo: number | null, days: number | null) => (
-    <div className="pur-box-row"><span><b>{label}</b></span><span>{nf1.format(rate)} в день{fbo !== null && <> · FBO {nf0.format(fbo)}{days !== null && ` · хватит на ${days} дн.`}</>}</span></div>
-  );
+/** Раскрытый товар (17.12.2026): числа по центру в таблицах и плитках, прибыль и очередь, партии, графики продаж и сезонности. */
+function RowDetail({ r, marginMonths }: { r: PurchaseRow; marginMonths: string }) {
+  const p = r.priority;
+  const cell = (v: number | null, f = nf0) => (v === null ? '–' : f.format(v));
+  const fboDaysAll = r.ratePerDay > 0 ? Math.round(r.stockFbo / r.ratePerDay) : null;
   return (
     <div className="pur-panel pur-det">
       <div className="pur-box">
         <div className="pur-box-h">Продажи</div>
-        {mp('WB', r.rate.wb, r.fbo.wb, r.fboDays.wb)}
-        {mp('Ozon', r.rate.ozon, r.fbo.ozon, r.fboDays.ozon)}
-        <div className="pur-box-row"><span className="muted">Продано за 7 / 30 дней</span><span>{nf0.format(r.sold7)} / {nf0.format(r.sold30)} шт.</span></div>
-        <div className="pur-box-row"><span className="muted">В наличии</span><span>{r.inStockDays} дн. из 30</span></div>
-        <div className="pur-box-row"><span className="muted">Денег в товаре (по себестоимости)</span><span>{rub(r.stockMoney)}{r.transitMoney > 0 ? ` + ${rub(r.transitMoney)} в пути` : ''}</span></div>
+        <table className="pur-mini">
+          <thead><tr><th /><th>WB</th><th>Ozon</th><th>Всего</th></tr></thead>
+          <tbody>
+            <tr><th>В день</th><td>{nf1.format(r.rate.wb)}</td><td>{nf1.format(r.rate.ozon)}</td><td><b>{nf1.format(r.ratePerDay)}</b></td></tr>
+            <tr><th>На FBO, шт.</th><td>{nf0.format(r.fbo.wb)}</td><td>{nf0.format(r.fbo.ozon)}</td><td>{nf0.format(r.stockFbo)}</td></tr>
+            <tr><th>FBO хватит, дн.</th><td>{cell(r.fboDays.wb)}</td><td>{cell(r.fboDays.ozon)}</td><td>{cell(fboDaysAll)}</td></tr>
+          </tbody>
+        </table>
+        <div className="pur-tiles three">
+          <Tile label="Продано за 7 дней" value={`${nf0.format(r.sold7)} шт.`} />
+          <Tile label="За 30 дней" value={`${nf0.format(r.sold30)} шт.`} />
+          <Tile label="В наличии" value={`${r.inStockDays} из 30 дн.`} />
+        </div>
+        {r.daily && r.daily.some(v => v > 0) && <DailyChart daily={r.daily} trend={r.trend ?? null} />}
       </div>
       <div className="pur-box">
+        <div className="pur-box-h">Прибыль и очередь</div>
+        {p.place > 0 ? (
+          <>
+            <div className="pur-tiles two">
+              <Tile label="Место в очереди" value={`№ ${p.place}`} sub={`класс ${p.abc}`} strong />
+              <Tile label="Прибыль в день" value={rub(p.profitDay)} sub="при нынешних продажах" strong />
+              <Tile label="Прибыль со штуки" value={rub(p.perUnit)} sub={p.est ? 'оценка' : 'маржинальная'} />
+              <Tile label="С 1 ₽ себестоимости" value={p.roi === null ? '–' : `${nf2.format(p.roi)} ₽`} sub="прибыли с продажи" />
+            </div>
+            <div className="muted pur-sub">
+              {p.est ? 'У финансиста по товару маржи нет — оценка: себестоимость × средняя отдача.' : `Маржа — отчёт финансиста (ABC WB и Ozon) за ${marginMonths}.`}
+              {' '}Класс A — товары, которые дают первые 80 % прибыли, B — следующие 15 %, C — остальное.
+            </div>
+          </>
+        ) : <div className="muted">Вне очереди: {r.skip ? 'товар в архиве' : 'продаж за 30 дней нет'}.</div>}
+        <div className="pur-tiles two">
+          <Tile label="Денег в товаре" value={rub(r.stockMoney)} sub="по себестоимости" />
+          <Tile label="В пути из Китая" value={rub(r.transitMoney)} />
+        </div>
+      </div>
+      <div className="pur-box pur-det-wide">
         <div className="pur-box-h">Заказ и деньги</div>
-        <div className="pur-box-big">{r.qty > 0 ? <><b>{nf0.format(r.qty)} шт.</b><span className="muted">на {rub(r.sumFactory + r.sumLogistics)}</span></> : <span className="muted">заказывать не нужно</span>}</div>
-        <div className="pur-box-row"><span className="muted">Фабрике / логистика</span><span>{rub(r.sumFactory)} / {rub(r.sumLogistics)}</span></div>
-        <div className="pur-box-row"><span className="muted">Цена фабрики · себестоимость</span><span>{rub(r.factoryPrice)} · {rub(r.landedCost)}</span></div>
-        <div className="pur-box-row"><span className="muted">Вес · срок доставки</span><span>{r.weightG ? `${nf0.format(r.weightG)} г` : '–'} · {r.lead} дн.{r.leadSamples >= 2 ? ` (свой, ${r.leadSamples} доставки)` : ' (общий)'}</span></div>
+        {r.outGap && <div className="pur-box-warn pur-out">Товар кончится {ddmm(r.outGap.from)}, а новая партия при заказе сегодня придёт ≈ {ddmm(r.outGap.to)} — {daysTxt(r.outGap.from, r.outGap.to)} без товара. Первую партию лучше небольшую: она делается и едет быстрее.</div>}
+        <div className="pur-tiles">
+          <Tile label="Заказать" value={r.qty > 0 ? `${nf0.format(r.qty)} шт.` : 'не нужно'} sub={r.qty > 0 ? rub(r.sumFactory + r.sumLogistics) : ''} strong />
+          <Tile label="Фабрике" value={rub(r.sumFactory)} />
+          <Tile label="Логистика" value={rub(r.sumLogistics)} />
+          <Tile label="Цена фабрики" value={rub(r.factoryPrice)} sub="за штуку" />
+          <Tile label="Себестоимость" value={rub(r.landedCost)} sub="за штуку" />
+          <Tile label="Вес" value={r.weightG ? `${nf0.format(r.weightG)} г` : '–'} sub={r.boxQty > 1 ? `коробка ${r.boxQty} шт.` : ''} />
+          <Tile label="Срок доставки" value={`${r.lead} дн.`} sub={r.leadSamples >= 2 ? `свой, ${r.leadSamples} доставки` : 'общий'} />
+        </div>
+        {r.batches.length > 0 && (
+          <table className="pur-mini pur-batches">
+            <thead><tr><th>Партия</th><th>Штук</th><th>Сумма</th><th>Заказать до</th><th>Придёт ≈</th></tr></thead>
+            <tbody>
+              {r.batches.map(b => (
+                <tr key={b.n}><th>{r.batches.length > 1 ? `${b.n}-я` : 'одна'}</th><td>{nf0.format(b.qty)}</td><td>{rub(b.sum)}</td><td>{b.n === 1 && b.orderBy <= today() ? 'сегодня' : ddmm(b.orderBy)}</td><td>{ddmm(b.arrive)}</td></tr>
+              ))}
+            </tbody>
+          </table>
+        )}
+      </div>
+      <div className="pur-box pur-det-wide">
+        <div className="pur-box-h">Сезонность</div>
+        <SeasonChart r={r} />
       </div>
       {r.lots.length > 0 && (
         <div className="pur-box pur-det-wide">
@@ -256,7 +309,85 @@ function RowDetail({ r }: { r: PurchaseRow }) {
           <ul className="pur-notes">{r.notes.map(n => <li key={n}>{n}</li>)}</ul>
         </div>
       )}
-      {r.qty > 0 && !r.skip && <div className="pur-plan-pay pur-det-wide"><button className="btn btn-primary" onClick={() => { location.hash = planPayLink(r); }}>Запланировать оплату в «Финансах»</button> <span className="muted">откроется новая закупка с этим товаром и {nf0.format(r.qty)} шт.; сумму и дату впишете сами</span></div>}
+      {r.qty > 0 && !r.skip && <div className="pur-plan-pay pur-det-wide"><button className="btn btn-primary" onClick={() => { location.hash = planPayLink(r); }}>Запланировать оплату в «Финансах»</button> <span className="muted">откроется новая закупка с этим товаром и {nf0.format(r.batches[0]?.qty ?? r.qty)} шт.{r.batches.length > 1 ? ' (первая партия)' : ''}; сумму и дату впишете сами</span></div>}
+    </div>
+  );
+}
+
+const today = () => new Date(Date.now() + 3 * 3600_000).toISOString().slice(0, 10);
+const daysTxt = (a: string, b: string) => `${Math.max(0, Math.round((Date.parse(b) - Date.parse(a)) / 864e5))} дн.`;
+
+function Tile({ label, value, sub, strong }: { label: string; value: string; sub?: string; strong?: boolean }) {
+  return (
+    <div className={`pur-tile ${strong ? 'strong' : ''}`}>
+      <span className="pur-tile-l">{label}</span>
+      <b>{value}</b>
+      {sub ? <span className="pur-tile-s">{sub}</span> : null}
+    </div>
+  );
+}
+
+/** Заказы по дням за 30 дней: столбики, наведение показывает день. Видно пики и последнюю неделю. */
+function DailyChart({ daily, trend }: { daily: number[]; trend: number | null }) {
+  const [hover, setHover] = useState<number | null>(null);
+  const max = Math.max(1, ...daily);
+  const t0 = today();
+  const dateOf = (i: number) => new Date(Date.parse(t0) + (i - 30) * 864e5).toISOString().slice(0, 10);
+  const trendTxt = trend === null ? '' : Math.abs(trend - 1) < 0.05 ? 'последняя неделя — как в среднем за 30 дней' : `последняя неделя — ${trend > 1 ? '+' : '−'}${Math.round(Math.abs(trend - 1) * 100)} % к среднему за 30 дней`;
+  return (
+    <div className="pur-chart">
+      <div className="pur-chart-read">{hover !== null ? <><b>{ddmm(dateOf(hover))}</b>: {nf0.format(daily[hover])} заказ.</> : <span className="muted">Заказы по дням, 30 дней{trendTxt ? ` · ${trendTxt}` : ''}</span>}</div>
+      <div className="pur-bars days" onMouseLeave={() => setHover(null)}>
+        {daily.map((v, i) => (
+          <div key={i} className={`pur-bar-col ${i >= 23 ? 'last7' : ''} ${hover === i ? 'hover' : ''}`} onMouseEnter={() => setHover(i)}>
+            <div className="pur-bar-fill" style={{ height: `${Math.max(v > 0 ? 4 : 0, (v / max) * 100)}%` }} />
+          </div>
+        ))}
+      </div>
+      <div className="pur-chart-axis"><span>{ddmm(dateOf(0))}</span><span>последние 7 дней</span><span>{ddmm(dateOf(29))}</span></div>
+    </div>
+  );
+}
+
+/**
+ * Сезонность товара на 12 месяцев вперёд (17.12.2026): столбик — спрос месяца к нынешнему (линия «как сейчас»),
+ * выделены месяцы, когда партия придёт и будет продаваться. Наведение — цифра месяца.
+ */
+function SeasonChart({ r }: { r: PurchaseRow }) {
+  const [hover, setHover] = useState<number | null>(null);
+  const s = r.season;
+  const t0 = today();
+  const cur = Number(t0.slice(5, 7)) - 1, y0 = Number(t0.slice(0, 4));
+  const cols = Array.from({ length: 12 }, (_, i) => {
+    const m = (cur + i) % 12, y = y0 + (cur + i >= 12 ? 1 : 0);
+    const ym = `${y}-${String(m + 1).padStart(2, '0')}`;
+    const inSell = !!s.arrive && ym >= s.arrive.slice(0, 7) && ym <= s.sellTo.slice(0, 7);
+    return { m, y, ym, k: s.months[m] ?? 1, inSell, arrive: !!s.arrive && ym === s.arrive.slice(0, 7) };
+  });
+  const lo = 0.6, hi = 1.6;
+  const pos = (k: number) => ((hi - Math.min(hi, Math.max(lo, k))) / (hi - lo)) * 100;   // % от верха
+  const pct = (k: number) => Math.abs(k - 1) < 0.01 ? 'как сейчас' : `на ${Math.round(Math.abs(k - 1) * 100)} % ${k > 1 ? 'выше' : 'ниже'}, чем сейчас`;
+  const src = s.by === 'category' ? 'по категории товара (WB и Ozon, повторилась два года по Вордстату)' : s.by === 'history' ? 'по продажам этого товара год назад' : 'общая из настроек — своей у товара нет';
+  const when = r.daysToOrder !== null && r.daysToOrder > 0 ? `Если заказать до ${ddmm(r.orderBy)}` : 'Если заказать сегодня';
+  return (
+    <div className="pur-chart">
+      {s.arrive && r.ratePerDay > 0 && (
+        <div className="pur-season-say">{when}, товар придёт ≈ <b>{ddmm(s.arrive)}</b> и будет продаваться до ≈ {ddmm(s.sellTo)}. В это время спрос <b>{pct(s.sell)}</b>{Math.abs(s.now - 1) >= 0.01 ? `; пока едет — ${pct(s.now)}` : ''}.</div>
+      )}
+      <div className="pur-chart-read">{hover !== null ? <><b>{MONTHS[cols[hover].m]} {cols[hover].y}</b>: спрос {pct(cols[hover].k)} (×{nf2.format(cols[hover].k)}){cols[hover].inSell ? ' · партия продаётся' : ''}</> : <span className="muted">Наведите на месяц. Линия — спрос как сейчас; выделено — когда продаётся новая партия.</span>}</div>
+      <div className="pur-bars season" onMouseLeave={() => setHover(null)}>
+        <div className="pur-base" style={{ top: `${pos(1)}%` }} />
+        {cols.map((c, i) => {
+          const top = pos(Math.max(c.k, 1)), bottom = pos(Math.min(c.k, 1));
+          return (
+            <div key={c.ym} className={`pur-bar-col ${c.inSell ? 'sell' : ''} ${hover === i ? 'hover' : ''}`} onMouseEnter={() => setHover(i)}>
+              <div className={`pur-sea-bar ${c.k >= 1 ? 'up' : 'down'}`} style={{ top: `${top}%`, height: `calc(${Math.max(0, bottom - top)}% + 3px)` }} />
+            </div>
+          );
+        })}
+      </div>
+      <div className="pur-season-axis">{cols.map(c => <span key={c.ym} className={c.inSell ? 'sell' : ''}>{MONTHS[c.m]}{c.arrive ? <i>приход</i> : null}</span>)}</div>
+      <div className="muted pur-sub">Сезонность {src}. Обновляется сама 1-го и 16-го числа.</div>
     </div>
   );
 }
@@ -297,7 +428,7 @@ function SettingsPanel({ data, onSaved }: { data: Resp; onSaved: () => void }) {
   const [f, setF] = useState(() => ({
     coverDays: String(s.coverDays), safetyDays: String(s.safetyDays), leadDays: String(s.leadDays), minOrderDays: String(s.minOrderDays),
     usdPerKg: String(s.usdPerKg), usd: s.usd ? String(s.usd) : '', cny: s.cny ? String(s.cny) : '',
-    season: s.season.map(String), turnMin: String(s.turnMin ?? 100_000),
+    season: s.season.map(String), turnMin: String(s.turnMin ?? 100_000), batchMax: String(s.batchMax ?? 200_000),
   }));
   const [err, setErr] = useState('');
   const [busy, setBusy] = useState(false);
@@ -326,6 +457,7 @@ function SettingsPanel({ data, onSaved }: { data: Resp; onSaved: () => void }) {
         {field('usd', 'Курс доллара, ₽', `пусто — курс ЦБ (${nf1.format(data.rates.usd)})`)}
         {field('cny', 'Курс юаня, ₽', `пусто — курс ЦБ (${nf1.format(data.rates.cny)})`)}
         {field('turnMin', 'Увеличить оборачиваемость от, ₽', 'денег в товаре на складах')}
+        {field('batchMax', 'Партия до, ₽', 'больше — делим на партии, следующие заказываем позже')}
       </div>
       <h3 className="pur-h3">Сезонность, которая идёт в расчёт</h3>
       <div className="muted pur-sub">

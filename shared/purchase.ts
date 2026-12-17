@@ -33,11 +33,16 @@ export type PurchaseSettings = {
   season: number[];
   /** «Увеличить оборачиваемость»: в товаре на складах лежит не меньше стольких ₽ по себестоимости (владелец 22.11: 100 тыс.). */
   turnMin: number;
+  /**
+   * Разбивка большого заказа на партии (владелец 17.12.2026): маленькая партия делается и едет быстрее,
+   * поэтому первая — до стольких ₽, остальные — следующими заказами, каждая к концу предыдущей.
+   */
+  batchMax: number;
 };
 
 export const DEFAULT_SETTINGS: PurchaseSettings = {
   coverDays: 35, safetyDays: 10, leadDays: 0, moscowFfDays: 4, minOrderDays: 7, usdPerKg: 2,
-  usd: 0, cny: 0, ratesAt: '', season: [1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1], turnMin: 100_000,
+  usd: 0, cny: 0, ratesAt: '', season: [1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1], turnMin: 100_000, batchMax: 200_000,
 };
 
 /** Партия в пути (из трекера закупщика). */
@@ -89,6 +94,36 @@ export type PurchaseInput = {
   history?: Record<string, number>;
   /** Сезонность категории товара по площадкам (лист «Сезонность», подтверждённая двумя годами Вордстата). */
   seasonCat?: { category: string; wb: number[]; ozon: number[]; trendFrom: string };
+  /**
+   * Маржинальная прибыль на заказанную штуку, ₽, по площадкам — листы ABC финансиста (ABC_Ozon, АБС_WB_артикулы)
+   * за последние полные месяцы (17.12.2026). null — у финансиста по площадке нет данных.
+   */
+  marginUnit?: { wb: number | null; ozon: number | null; months: string };
+  /** Заказы по дням за 30 дней (WB + Ozon), от старых к новым — для графика. */
+  daily?: number[];
+  /** Темп последних 7 дней ÷ темп 30 дней (1 — ровно, 1,3 — растёт на 30 %). */
+  trend?: number | null;
+};
+
+/** Партия заказа (17.12.2026): большой заказ делится, следующая заказывается к концу продажи предыдущей. */
+export type Batch = { n: number; qty: number; sum: number; orderBy: string; arrive: string };
+
+/** Место товара в очереди закупки (17.12.2026): по маржинальной прибыли в рублях с поправкой на отдачу вложенных денег. */
+export type Priority = {
+  /** Маржинальная прибыль на штуку, ₽ (по площадкам — в доле их продаж). */
+  perUnit: number;
+  /** Прибыль в день при нынешнем темпе, ₽. */
+  profitDay: number;
+  /** Прибыль на 1 ₽ себестоимости (сколько приносит вложенный рубль за одну продажу). */
+  roi: number | null;
+  /** Класс по вкладу в прибыль: A — первые 80 %, B — следующие 15 %, C — остальное. */
+  abc: 'A' | 'B' | 'C' | '';
+  /** Очки очереди = прибыль в день × поправка на отдачу (0,6–1,4). */
+  score: number;
+  /** Место в очереди (1 — первым). 0 — вне очереди (нет продаж, архив). */
+  place: number;
+  /** Маржи у финансиста нет — оценка по себестоимости и средней отдаче. */
+  est: boolean;
 };
 
 export type Signal = 'late' | 'soon' | 'ok' | 'none' | 'skip';
@@ -113,7 +148,17 @@ export type PurchaseRow = PurchaseInput & {
   /** На сколько дней хватит FBO каждой площадки при её продажах (null — продаж там нет). */
   fboDays: { wb: number | null; ozon: number | null };
   /** Сезонные множители спроса: до прихода партии и пока партия продаётся; own — по истории самого товара. */
-  season: { now: number; sell: number; own: boolean; by: 'category' | 'history' | 'settings' };
+  season: {
+    now: number; sell: number; own: boolean; by: 'category' | 'history' | 'settings';
+    /** Спрос по месяцам янв..дек к нынешнему (последние 30 дней = 1), для графика. */
+    months: number[];
+    /** Если заказать в срок: когда придёт и до какого дня партия будет продаваться. */
+    arrive: string; sellTo: string;
+  };
+  priority: Priority;
+  batches: Batch[];
+  /** Товар кончится раньше, чем придёт новая партия, даже если заказать сегодня. */
+  outGap: { from: string; to: string } | null;
   /** Деньги в товаре по себестоимости: на складах (FBS + FBO) и в пути из Китая. */
   stockMoney: number; transitMoney: number;
   notes: string[];
@@ -236,7 +281,8 @@ export function calcRow(x: PurchaseInput, s: PurchaseSettings, today: string, le
   const v = basis === 'plan' ? { ...x, stockFf: x.stockFf + x.fbo.wb + x.fbo.ozon, fbo: { wb: 0, ozon: 0 } } : x;
   const base: PurchaseRow = {
     ...x, ratePerDay: rate, rateBasis: basis, lead, daysOnHand: null, daysTotal: null, stockoutDate: '', orderBy: '', daysToOrder: null,
-    signal: x.skip ? 'skip' : 'none', qty: 0, sumFactory: 0, sumLogistics: 0, gap: null, season: { now: 1, sell: 1, own: false, by: 'settings' },
+    signal: x.skip ? 'skip' : 'none', qty: 0, sumFactory: 0, sumLogistics: 0, gap: null, season: { now: 1, sell: 1, own: false, by: 'settings', months: Array(12).fill(1), arrive: '', sellTo: '' },
+    priority: { perUnit: 0, profitDay: 0, roi: null, abc: '', score: 0, place: 0, est: false }, batches: [], outGap: null,
     stockMoney: Math.round((x.stockFf + x.stockFbo) * x.landedCost), transitMoney: Math.round(x.transit * x.landedCost),
     fboDays: { wb: x.rate.wb > 0 ? Math.round(x.fbo.wb / x.rate.wb) : null, ozon: x.rate.ozon > 0 ? Math.round(x.fbo.ozon / x.rate.ozon) : null }, notes,
   };
@@ -288,6 +334,9 @@ export function calcRow(x: PurchaseInput, s: PurchaseSettings, today: string, le
   if (!x.factoryPrice) notes.push('нет цены фабрики — сумма не посчитана');
   if (!x.weightG) notes.push('в «Складе» нет веса — логистика не посчитана');
   if (!usd) notes.push('не вписан курс доллара — логистика не посчитана');
+  base.batches = splitBatches(base.qty, base.sumFactory + base.sumLogistics, x.boxQty, rate * kSell, s.minOrderDays, s.batchMax, orderDay, lead);
+  if (base.batches.length > 1) notes.push(`заказ больше ${Math.round(s.batchMax / 1000)} тыс. ₽ — разбит на ${base.batches.length} партии: маленькая делается и едет быстрее, следующие заказываются к концу продажи предыдущей`);
+  if (!x.skip && base.stockoutDate < arrive) base.outGap = { from: base.stockoutDate, to: arrive };
   // Дыра: свои остатки кончатся раньше, чем приедет партия в пути.
   const etas = x.lots.map(l => l.eta).filter(Boolean).sort();
   if (x.transit > 0 && etas.length && daysOnHand < 999) {
@@ -295,12 +344,85 @@ export function calcRow(x: PurchaseInput, s: PurchaseSettings, today: string, le
     if (out < etas[0]) base.gap = { from: out, to: etas[0] };
   }
   if (x.inStockDays < 30 && basis === 'fact') notes.push(`в наличии был ${x.inStockDays} дн. из 30 — темп по этим дням`);
-  base.season = { now: kNow, sell: kSell, own: ownSeason, by };
+  // Спрос по месяцам для графика: середина ближайшего такого месяца (этот или следующий год) к нынешнему окну.
+  const months = Array.from({ length: 12 }, (_, m) => {
+    const cur = Number(today.slice(5, 7)) - 1;
+    const y = Number(today.slice(0, 4)) + (m < cur ? 1 : 0);
+    return Math.round(season(`${y}-${String(m + 1).padStart(2, '0')}-15`, 1) * 100) / 100;
+  });
+  base.season = { now: kNow, sell: kSell, own: ownSeason, by, months, arrive, sellTo: addDays(arrive, s.coverDays + s.safetyDays) };
   const how = by === 'category' ? `категории «${sc!.category}» (WB и Ozon, повторилась два года по Вордстату)` : by === 'history' ? 'по продажам товара год назад' : 'из настроек';
-  if (Math.abs(kNow - 1) > 0.01 || Math.abs(kSell - 1) > 0.01) notes.push(`сезонность ${how}: до прихода ×${kNow.toFixed(2)}, партия ×${kSell.toFixed(2)}`);
-  else if (by === 'category') notes.push(`сезонность категории «${sc!.category}»: на эти месяцы спрос обычный (×1)`);
+  const pct = (k: number) => Math.abs(k - 1) < 0.01 ? 'как сейчас' : `на ${Math.round(Math.abs(k - 1) * 100)} % ${k > 1 ? 'выше' : 'ниже'}, чем сейчас`;
+  if (Math.abs(kNow - 1) > 0.01 || Math.abs(kSell - 1) > 0.01) notes.push(`сезонность ${how}: пока партия едет, спрос ${pct(kNow)}; когда придёт (${fmt(arrive)}–${fmt(base.season.sellTo)}) — ${pct(kSell)}`);
+  else if (by === 'category') notes.push(`сезонность категории «${sc!.category}»: на эти месяцы спрос обычный`);
   if (sc?.trendFrom) notes.push(`с ${sc.trendFrom.slice(5, 7)}.${sc.trendFrom.slice(0, 4)} спрос категории вырос в разы — это новый тренд, в сезонность не взят`);
   return base;
+}
+
+/**
+ * Разбить заказ на партии (17.12.2026). Сумма ≤ batchMax — одна партия. Иначе партия ≈ batchMax (кратно коробке),
+ * но не меньше minDays продаж и не больше 4 партий (дорогой товар иначе дробился бы по 2–3 шт.); хвост меньше
+ * половины партии добавляется к последней. Следующая партия заказывается, когда предыдущая продана на столько
+ * дней, сколько её хватает: тогда и придёт она к концу предыдущей.
+ */
+export function splitBatches(qty: number, sum: number, box: number, ratePerDay: number, minDays: number, batchMax: number, firstDate: string, lead: number): Batch[] {
+  if (qty <= 0) return [];
+  const one = [{ n: 1, qty, sum, orderBy: firstDate, arrive: addDays(firstDate, lead) }];
+  if (!(sum > 0) || !(batchMax > 0) || sum <= batchMax || !(ratePerDay > 0)) return one;
+  const unit = sum / qty, b = box > 1 ? box : 1;
+  let per = Math.max(Math.floor(batchMax / unit), Math.ceil(qty / 4), Math.ceil(ratePerDay * minDays));
+  per = Math.max(b, Math.ceil(per / b) * b);
+  if (per >= qty) return one;
+  const out: Batch[] = [];
+  let left = qty, date = firstDate;
+  while (left > 0) {
+    let q = Math.min(per, left);
+    if (left - q > 0 && left - q < per / 2) q = left;
+    out.push({ n: out.length + 1, qty: q, sum: Math.round(q * unit), orderBy: date, arrive: addDays(date, lead) });
+    left -= q;
+    date = addDays(date, Math.max(1, Math.floor(q / ratePerDay)));
+  }
+  return out;
+}
+
+/**
+ * Очередь закупки (владелец 17.12.2026): выше тот, кто приносит больше маржинальной прибыли в рублях (ABC финансиста),
+ * но с поправкой на пропорцию: дешёвый товар с хорошей отдачей на вложенный рубль поднимается, дорогой с плохой — опускается.
+ *   прибыль на шт.  = маржа ₽ ÷ заказы (по площадкам, в доле их нынешних продаж);
+ *   прибыль в день  = прибыль на шт. × нынешний темп (в нём уже последняя неделя — текущая тенденция);
+ *   отдача          = прибыль на шт. ÷ себестоимость; поправка = отдача ÷ средняя отдача, в пределах 0,6–1,4;
+ *   очки            = прибыль в день × поправка.
+ * Маржи у финансиста нет (новинка) — оценка: себестоимость × средняя отдача. Меняет строки на месте.
+ */
+export function rankRows(rows: PurchaseRow[]): void {
+  const live = rows.filter(r => !r.skip && r.ratePerDay > 0);
+  const unitOf = (r: PurchaseRow): number | null => {
+    const m = r.marginUnit;
+    if (!m || (m.wb === null && m.ozon === null)) return null;
+    const wb = m.wb ?? m.ozon!, oz = m.ozon ?? m.wb!;
+    const w = r.rate.wb + r.rate.ozon;
+    return w > 0 ? (r.rate.wb * wb + r.rate.ozon * oz) / w : (wb + oz) / 2;
+  };
+  const rois = live.map(r => { const u = unitOf(r); return u !== null && r.landedCost > 0 ? u / r.landedCost : null; }).filter((x): x is number => x !== null && x > 0);
+  const medRoi = median(rois) || 0.2;
+  for (const r of live) {
+    let u = unitOf(r), est = false;
+    if (u === null) { u = r.landedCost * medRoi; est = true; }
+    const roi = r.landedCost > 0 ? u / r.landedCost : null;
+    const profitDay = u * r.ratePerDay;
+    const adj = roi === null ? 1 : Math.min(1.4, Math.max(0.6, roi / medRoi));
+    r.priority = { perUnit: Math.round(u), profitDay: Math.round(profitDay), roi, abc: 'C', score: profitDay > 0 ? profitDay * adj : profitDay, place: 0, est };
+  }
+  const byProfit = [...live].sort((a, b) => b.priority.profitDay - a.priority.profitDay);
+  const total = byProfit.reduce((s, r) => s + Math.max(0, r.priority.profitDay), 0);
+  let acc = 0;
+  for (const r of byProfit) {
+    if (r.priority.profitDay <= 0 || total <= 0) { r.priority.abc = 'C'; continue; }
+    const before = acc / total;
+    acc += r.priority.profitDay;
+    r.priority.abc = before < 0.8 ? 'A' : before < 0.95 ? 'B' : 'C';
+  }
+  [...live].sort((a, b) => b.priority.score - a.priority.score).forEach((r, i) => { r.priority.place = i + 1; });
 }
 
 export function totals(rows: PurchaseRow[]): PurchaseTotals {
@@ -402,11 +524,19 @@ export function moneyCheck(rows: PurchaseRow[], cash: CashDay[], minBalance: num
   const horizon = addDays(today, horizonDays);
   const pays: MoneyPay[] = [];
   const order = rows.filter(r => (r.signal === 'late' || r.signal === 'soon' || r.signal === 'ok') && r.qty > 0 && r.daysToOrder !== null && r.daysToOrder <= horizonDays)
-    .sort((a, b) => (a.daysToOrder ?? 0) - (b.daysToOrder ?? 0));
+    // 17.12.2026: деньги в первую очередь — товарам с большей прибылью (очередь rankRows), а не самым срочным.
+    .sort((a, b) => (b.priority?.score ?? 0) - (a.priority?.score ?? 0) || (a.daysToOrder ?? 0) - (b.daysToOrder ?? 0));
   for (const r of order) {
-    const d = r.daysToOrder! > 0 ? r.orderBy : today;
-    if (r.sumFactory > 0) pays.push({ key: r.key, name: r.name, date: d, amount: r.sumFactory, kind: 'фабрика' });
-    if (r.sumLogistics > 0) pays.push({ key: r.key, name: r.name, date: addDays(d, Math.max(0, r.lead - moscowFfDays)), amount: r.sumLogistics, kind: 'логистика' });
+    const d0 = r.daysToOrder! > 0 ? r.orderBy : today;
+    const ok = r.batches?.length && r.batches.reduce((a, b) => a + b.qty, 0) === r.qty;
+    const parts = ok ? r.batches : [{ n: 1, qty: r.qty, sum: 0, orderBy: d0, arrive: '' }];
+    for (const b of parts) {
+      if (b.orderBy > horizon) continue;   // партия за горизонтом — её деньги посчитаются позже
+      const share = b.qty / r.qty;
+      const f = Math.round(r.sumFactory * share), l = Math.round(r.sumLogistics * share);
+      if (f > 0) pays.push({ key: r.key, name: r.name, date: b.orderBy, amount: f, kind: 'фабрика' });
+      if (l > 0) pays.push({ key: r.key, name: r.name, date: addDays(b.orderBy, Math.max(0, r.lead - moscowFfDays)), amount: l, kind: 'логистика' });
+    }
   }
   const series = cash.filter(c => c.date >= today && c.date <= addDays(horizon, 60)).map(c => ({ date: c.date, end: Math.round(c.end) }));
   const minOf = (xs: CashDay[]) => xs.reduce<CashDay | null>((a, c) => (!a || c.end < a.end ? c : a), null);

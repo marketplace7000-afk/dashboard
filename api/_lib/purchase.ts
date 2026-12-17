@@ -18,11 +18,11 @@ import { join } from 'node:path';
 import { mskDate } from './mskDate';
 import { planArticleFacts, rnpFactRows, rnpItems } from './rnp';
 import { getStockSheet } from './stockSheet';
-import { planForPurchase } from './plan';
+import { marginForPurchase, planForPurchase } from './plan';
 import { fetchWithRetry } from './fetchRetry';
 import { cacheGet, cacheSet, isFresh } from './cache';
 import {
-  DEFAULT_SETTINGS, calcRow, matchCalendarPurchase, median, moneyCheck, parseTracker, planSaysSkip, purchaseKey, resolveSkip, serialToDate, totals,
+  DEFAULT_SETTINGS, calcRow, matchCalendarPurchase, rankRows, median, moneyCheck, parseTracker, planSaysSkip, purchaseKey, resolveSkip, serialToDate, totals,
   type MoneyCheck,
   type PurchaseInput, type PurchaseRow, type PurchaseSettings, type PurchaseTotals, type TransitLot,
 } from '../../shared/purchase';
@@ -72,14 +72,14 @@ export function getSettings(): PurchaseSettings {
   return s;
 }
 
-const NUM_KEYS = ['coverDays', 'safetyDays', 'leadDays', 'moscowFfDays', 'minOrderDays', 'usdPerKg', 'usd', 'cny', 'turnMin'] as const;
+const NUM_KEYS = ['coverDays', 'safetyDays', 'leadDays', 'moscowFfDays', 'minOrderDays', 'usdPerKg', 'usd', 'cny', 'turnMin', 'batchMax'] as const;
 export function setSettings(b: any, who: string): PurchaseSettings {
   const cur = getSettings();
   const next: any = { ...cur };
   for (const k of NUM_KEYS) {
     if (b?.[k] === undefined) continue;
     const n = Number(String(b[k]).replace(',', '.'));
-    if (!Number.isFinite(n) || n < 0 || n > (k === 'turnMin' ? 100_000_000 : 100_000)) throw new Error(`неверное значение «${k}»`);
+    if (!Number.isFinite(n) || n < 0 || n > (k === 'turnMin' || k === 'batchMax' ? 100_000_000 : 100_000)) throw new Error(`неверное значение «${k}»`);
     next[k] = n;
   }
   if (b?.usd !== undefined || b?.cny !== undefined) next.ratesAt = mskDate(0);
@@ -148,6 +148,8 @@ function salesByKey(today: string, failed: string[]) {
   type Acc = { s7: number; s30: number; inStock: Set<string>; inStock7: Set<string> };
   const out = new Map<string, Record<'wb' | 'ozon', Acc>>();
   const names = new Map<string, string>();
+  /** Заказы по дням (WB + Ozon) — для графика и тенденции. */
+  const daily = new Map<string, Map<string, number>>();
   for (const mp of ['wb', 'ozon'] as const) {
     try {
       const { byArticle, items } = planArticleFacts(mp, from, to);
@@ -162,6 +164,8 @@ function salesByKey(today: string, failed: string[]) {
         for (const [date, d] of v.days) {
           if (d.cnt <= 0) continue;
           acc.s30 += d.cnt; acc.inStock.add(date);
+          const dm = daily.get(purchaseKey(a)) ?? daily.set(purchaseKey(a), new Map()).get(purchaseKey(a))!;
+          dm.set(date, (dm.get(date) ?? 0) + d.cnt);
           if (date >= from7) { acc.s7 += d.cnt; acc.inStock7.add(date); }
         }
       }
@@ -177,7 +181,36 @@ function salesByKey(today: string, failed: string[]) {
       failed.push(`продажи ${mp === 'wb' ? 'WB' : 'Ozon'} не прочитаны (${(e as Error).message})`);
     }
   }
-  return { out, names };
+  return { out, names, daily };
+}
+
+/**
+ * Маржа на штуку по закупочному товару (17.12.2026): отчёт финансиста за 3 полных месяца, дубли карточек
+ * складываются с основным артикулом. Меньше 3 заказов на площадке — не показатель (null).
+ */
+function marginByKey(today: string, failed: string[]): { by: Map<string, { wb: number | null; ozon: number | null; months: string }>; months: string } {
+  const by = new Map<string, { wb: number | null; ozon: number | null; months: string }>();
+  try {
+    const m = marginForPurchase(today);
+    if (m.error) failed.push(`отчёт финансиста (ABC) обновился с ошибкой — маржа по последнему удачному чтению (${m.error})`);
+    const acc = new Map<string, Record<'wb' | 'ozon', { m: number; o: number }>>();
+    for (const r of m.rows) {
+      const k = purchaseKey(r.article);
+      const x = acc.get(k) ?? { wb: { m: 0, o: 0 }, ozon: { m: 0, o: 0 } };
+      x[r.mp].m += r.margin; x[r.mp].o += r.orders;
+      acc.set(k, x);
+    }
+    const label = `${m.months[0].slice(5, 7)}–${m.months[m.months.length - 1].slice(5, 7)}.${m.months[0].slice(0, 4)}`;
+    for (const [k, x] of acc) {
+      const one = (v: { m: number; o: number }) => (v.o >= 3 ? v.m / v.o : null);
+      by.set(k, { wb: one(x.wb), ozon: one(x.ozon), months: label });
+    }
+    if (!m.rows.length) failed.push('в отчёте финансиста (ABC) нет маржи за последние месяцы — очередь по оценке');
+    return { by, months: label };
+  } catch (e) {
+    failed.push(`маржа из отчёта финансиста (ABC) не прочитана — очередь по оценке (${(e as Error).message})`);
+    return { by, months: '' };
+  }
 }
 
 /**
@@ -278,7 +311,18 @@ export type PurchaseResponse = {
   notes: string[];
   /** Сезонность категорий, которая идёт в расчёт (показ в настройках). */
   seasonUsed: { category: string; wb: number[]; ozon: number[]; trendFrom: string; products: number }[];
+  /** Месяцы отчёта финансиста, по которым маржа очереди («09–11.2026»). */
+  marginMonths: string;
+  /** Когда сезонность последний раз пополнилась (обновляется сама 1-го и 16-го). */
+  seasonAt: string;
 };
+
+async function seasonUpdatedAt(): Promise<string> {
+  try {
+    const d = (await import('./season')).seasonDb();
+    return String((d.prepare('SELECT max(at) at FROM sq_run WHERE ok = 1').get() as any)?.at ?? '');
+  } catch (e) { console.warn('[purchase] дата сезонности не прочитана:', (e as Error).message); return ''; }
+}
 
 let cache: { at: number; data: PurchaseResponse } | null = null;
 let building: Promise<PurchaseResponse> | null = null;
@@ -413,7 +457,8 @@ async function build(): Promise<PurchaseResponse> {
   let planByKey = new Map<string, { status: string; qty: number; isNew: boolean }>();
   try { planByKey = planByPurchaseKey(today.slice(0, 7)); } catch (e) { failed.push(`«План» не прочитан (${(e as Error).message})`); }
 
-  const { out: sales, names } = salesByKey(today, failed);
+  const { out: sales, names, daily } = salesByKey(today, failed);
+  const margins = marginByKey(today, failed);
   const fbo = fboByKey(today, failed);
   const returning = await returnsByKey(failed);
   const history = await wbHistory(failed);
@@ -470,6 +515,12 @@ async function build(): Promise<PurchaseResponse> {
       leadOwn: median(leads), leadSamples: leads.length,
       ...resolveSkip(p?.status ?? '', overrides.get(key)), planStatus: p?.status ?? '', planQty: p?.qty ?? 0,
       history: history.get(key),
+      marginUnit: margins.by.get(key),
+      daily: Array.from({ length: 30 }, (_, i) => daily.get(key)?.get(addD(today, i - 30)) ?? 0),
+      trend: (() => {
+        const r7 = ((s?.wb.s7 ?? 0) + (s?.ozon.s7 ?? 0)) / 7, r30 = sold30 / 30;
+        return r30 > 0 && sold30 >= 10 ? Math.round((r7 / r30) * 100) / 100 : null;
+      })(),
     };
     // Нет партии в «В доставке» — цена фабрики ≈ себестоимость минус оценка логистики ($/кг).
     if (!x.factoryPrice && x.landedCost > 0) {
@@ -498,6 +549,9 @@ async function build(): Promise<PurchaseResponse> {
     finish(row);
     rows.push(row);
   }
+  // Очередь по прибыли (17.12.2026) — до проверки денег: деньги в первую очередь самым прибыльным.
+  rankRows(rows);
+  for (const r of rows) { delete r.marginUnit; }   // экрану нужна только итоговая очередь
   // Деньги: прогноз остатка «Финансов» минус рекомендованные закупки (раздел «Финансы» ничего не пишет и не меняет).
   let money: MoneyCheck | null = null, minBalance = 500_000;
   try {
@@ -508,11 +562,12 @@ async function build(): Promise<PurchaseResponse> {
     money = moneyCheck(rows.filter(r => !r.skip), cash, minBalance, today, settings.moscowFfDays);
   } catch (e) { failed.push(`прогноз «Финансов» не прочитан — проверки денег нет (${(e as Error).message})`); }
 
-  const order: Record<string, number> = { late: 0, soon: 1, ok: 2, none: 3, skip: 4 };
-  rows.sort((a, b) => order[a.signal] - order[b.signal] || (a.daysToOrder ?? 9e9) - (b.daysToOrder ?? 9e9) || b.sold30 - a.sold30);
+  // 17.12.2026: внутри «пора заказывать» — по очереди прибыли (владелец: мало продаж — вниз, даже если кончается).
+  const order: Record<string, number> = { late: 0, soon: 0, ok: 1, none: 2, skip: 3 };
+  rows.sort((a, b) => order[a.signal] - order[b.signal] || b.priority.score - a.priority.score || (a.daysToOrder ?? 9e9) - (b.daysToOrder ?? 9e9));
   return {
     ok: true, today, builtAt: new Date().toISOString(), settings, rates, leadDefault, leadSamples: tracker.allLeads.length,
-    rows, totals: totals(rows), money, minBalance,
+    rows, totals: totals(rows), money, minBalance, marginMonths: margins.months, seasonAt: await seasonUpdatedAt(),
     seasonUsed: seasonCats.map(c => ({ category: c.category, wb: c.wb, ozon: c.ozon, trendFrom: c.trendFrom, products: c.products.length })),
     lots: [...lots, ...tracker.lots.filter(t => t.issues.includes('в трекере едет, а в «В доставке» строки нет'))],
     failed, notes,

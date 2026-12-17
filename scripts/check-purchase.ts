@@ -4,7 +4,7 @@
  * Запуск: npx tsx scripts/check-purchase.ts
  */
 import {
-  DEFAULT_SETTINGS, calcRow, daysUntilOut, matchCalendarPurchase, mergePlanStatuses, moneyCheck, parseTracker, purchaseKey, resolveSkip, roundToBox, seasonFromHistory, seasonRelative, usefulStock,
+  DEFAULT_SETTINGS, calcRow, rankRows, splitBatches, daysUntilOut, matchCalendarPurchase, mergePlanStatuses, moneyCheck, parseTracker, purchaseKey, resolveSkip, roundToBox, seasonFromHistory, seasonRelative, usefulStock,
   type PurchaseInput,
 } from '../shared/purchase';
 import { addMonths, calcSeason, mainQueries, seasonIndex, winterDrop } from '../shared/season';
@@ -143,6 +143,45 @@ check('множитель: декабрь к ноябрю ×1,5', Math.round(sea
 const xs = calcRow(inp({ rate: { wb: 10, ozon: 0 }, sold30: 300, seasonCat: { category: 'Доски', wb: kDec, ozon: Array(12).fill(1), trendFrom: '' } }), S, '2026-11-01', 20);
 check('категория главнее истории', xs.season.by, 'category');
 check('деньги в товаре', calcRow(inp({ stockFf: 1000, stockFbo: 500, transit: 100, landedCost: 150 }), S, T, 20).stockMoney, 225000);
+
+// ─── 17.12.2026: очередь по прибыли, партии, сезонность по месяцам ───
+// Партии: 1000 шт. на 1 000 000 ₽ (1000 ₽/шт.), потолок 200 тыс. → по 200 шт., 10 в день → каждые 20 дней, всего 5? нет — не больше 4 партий: по 250.
+const bs = splitBatches(1000, 1_000_000, 0, 10, 7, 200_000, '2026-12-17', 40);
+check('партии: не больше 4, по 250 шт.', bs.map(b => b.qty), [250, 250, 250, 250]);
+check('партии: следующая через 25 дней продаж', bs.map(b => b.orderBy), ['2026-12-17', '2027-01-11', '2027-02-05', '2027-03-02']);
+check('партии: приход = заказ + срок', bs[0].arrive, '2027-01-26');
+check('партии: сумма как в заказе', bs.reduce((a, b) => a + b.sum, 0), 1_000_000);
+check('партии: до 200 тыс. — одна', splitBatches(100, 150_000, 0, 10, 7, 200_000, '2026-12-17', 40).length, 1);
+// 500 шт. по 1000 ₽, 50 в день: по деньгам 200, хвост 100 (половина) — отдельной партией.
+check('партии: хвост ≥ половины — отдельно', splitBatches(500, 500_000, 0, 50, 3, 200_000, '2026-12-17', 40).map(b => b.qty), [200, 200, 100]);
+check('партии: хвост меньше половины — к последней', splitBatches(450, 450_000, 0, 50, 3, 200_000, '2026-12-17', 40).map(b => b.qty), [200, 250]);
+check('партии: кратно коробке', splitBatches(1000, 1_000_000, 60, 10, 7, 200_000, '2026-12-17', 40).every((b, i, a) => i === a.length - 1 || b.qty % 60 === 0), true);
+const big = calcRow(inp({ rate: { wb: 20, ozon: 0 }, factoryPrice: 1000, weightG: 0 }), S, T, 37);
+check('расчёт: большой заказ разбит', big.batches.length > 1 && big.batches.reduce((a, b) => a + b.qty, 0) === big.qty, true);
+check('расчёт: товара нет — не будет до прихода', big.outGap, { from: T, to: '2026-12-26' });
+check('расчёт: сезонность по месяцам — 12 чисел', xs.season.months.length, 12);
+check('расчёт: декабрь ×1,5 к ноябрю на графике', xs.season.months[11], 1.5);
+// Очередь: дорогой — 5000 ₽ прибыли со штуки × 1 в день = 5000/день; дешёвый — 200 × 10 = 2000/день, но отдача выше.
+const rk = [
+  calcRow(inp({ key: 'DEAR', rate: { wb: 1, ozon: 0 }, landedCost: 50_000, marginUnit: { wb: 5000, ozon: null, months: '' } }), S, T, 37),
+  calcRow(inp({ key: 'CHEAP', rate: { wb: 10, ozon: 0 }, landedCost: 500, marginUnit: { wb: 200, ozon: null, months: '' } }), S, T, 37),
+  calcRow(inp({ key: 'SLOW', rate: { wb: 0.2, ozon: 0 }, landedCost: 1000, marginUnit: { wb: 300, ozon: null, months: '' } }), S, T, 37),
+  calcRow(inp({ key: 'NEW', rate: { wb: 2, ozon: 0 }, landedCost: 1000 }), S, T, 37),
+];
+rankRows(rk);
+const P = Object.fromEntries(rk.map(r => [r.key, r.priority]));
+check('очередь: прибыль в день в рублях', [P.DEAR.profitDay, P.CHEAP.profitDay], [5000, 2000]);
+check('очередь: дорогой с прибылью выше — первый', P.DEAR.place, 1);
+check('очередь: мало продаж — внизу', P.SLOW.place, 4);
+check('очередь: отдача дешёвого выше', P.CHEAP.roi! > P.DEAR.roi!, true);
+check('очередь: без маржи финансиста — оценка', P.NEW.est, true);
+check('очередь: ABC — первый A', P.DEAR.abc, 'A');
+check('очередь: малый вклад — C', P.SLOW.abc, 'C');
+// Деньги: при нехватке первым оплачивается товар с большей прибылью, а не самый срочный.
+rk.forEach(r => { r.qty = 10; r.sumFactory = 100_000; r.sumLogistics = 0; r.batches = []; r.signal = 'late'; r.daysToOrder = 0; });
+rk[2].daysToOrder = -10;   // самый срочный — медленный
+const mc = moneyCheck(rk, [{ date: T, end: 650_000 }, { date: '2027-03-01', end: 650_000 }], 500_000, T, 4);
+check('деньги: оплатить первым — самый прибыльный', mc.affordable, ['DEAR']);
 
 if (fails) { console.error(`\nОшибок: ${fails}`); process.exit(1); }
 console.log('\nЗакупки: всё сходится');

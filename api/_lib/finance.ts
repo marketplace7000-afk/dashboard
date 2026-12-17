@@ -986,6 +986,10 @@ export async function handleFinance(parts: string[], method: string, query: any,
       if (a === 'ozon') { const m = await import('./financeOzon'); return { status: 200, json: { ok: true, state: m.ozState() } }; }
       if (a === 'wb') { const m = await import('./financeWb'); return { status: 200, json: { ok: true, state: m.wbState() } }; }
       if (a === 'tpl') return { status: 200, json: { ok: true, blocks: tplAll() } };
+      // 17.12: «Итоги», «Рост», «Баланс», «Налоги» — отчёт финансиста + кабинеты (finAnalytics.ts)
+      if (a === 'report') { const m = await import('./finAnalytics'); return { status: 200, json: await m.reportView(query?.force === '1') }; }
+      if (a === 'plan') { const m = await import('./finAnalytics'); return { status: 200, json: await m.planView() }; }
+      if (a === 'tax') { const m = await import('./finAnalytics'); return { status: 200, json: await m.taxView() }; }
       if (a === 'log') return { status: 200, json: { ok: true, log: finDb().prepare('SELECT * FROM fin_log ORDER BY id DESC LIMIT 200').all() } };
     }
     if (method === 'POST') {
@@ -1013,6 +1017,8 @@ export async function handleFinance(parts: string[], method: string, query: any,
       if (a === 'ozon' && c === 'refresh' && who !== 'Агент финансов') { const m = await import('./financeOzon'); return { status: 200, json: { ok: true, state: await m.syncOzonPayouts('кнопка ' + who) } }; }
       if (a === 'wb' && c === 'refresh' && who !== 'Агент финансов') { const m = await import('./financeWb'); return { status: 200, json: { ok: true, state: await m.syncWbPayouts('кнопка ' + who) } }; }
       if (a === 'sync' && who !== 'Агент финансов') return { status: 200, json: { ok: true, ...(await syncAll(who)) } };
+      if (a === 'plan' && c === 'inputs' && who !== 'Агент финансов') { const m = await import('./finAnalytics'); return { status: 200, json: { ok: true, inputs: m.savePlanInputs(b.inputs ?? b, who) } }; }
+      if (a === 'tax' && c === 'settings' && who !== 'Агент финансов') { const m = await import('./finAnalytics'); return { status: 200, json: { ok: true, settings: m.saveTaxSettings(b.settings ?? b, who) } }; }
       if (a === 'balance' && c === 'refresh') return { status: 200, json: { ok: true, ...(await refreshBalance(who)) } };
       if (a === 'investors' && c === 'deal') return { status: 200, json: { ok: true, deal: saveDeal(b.deal ?? b, who) } };
       if (a === 'investors' && c === 'move') return { status: 200, json: { ok: true, deal: addMove(b.move ?? b, who) } };

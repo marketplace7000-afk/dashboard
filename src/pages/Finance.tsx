@@ -11,6 +11,7 @@ import { createPortal } from 'react-dom';
 import { CaretLeftIcon, CaretRightIcon, PlusIcon, PencilSimpleIcon, TrashIcon, CheckIcon, ArrowClockwiseIcon, XIcon, CaretDownIcon, CaretUpIcon, DotsSixVerticalIcon } from '@phosphor-icons/react';
 import { Area, AreaChart, CartesianGrid, ReferenceLine, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
 import '../finance.css';
+import { BalanceTab, GrowthTab, ItogiTab, TaxTab } from './FinanceReport';
 import { apiGet, apiPost, errText } from '../api/http';
 import {
   OP_STATUSES, addMonths, dayNum, dayStr, isGuardedKey, isPurchaseOp, itemsLabel, shiftMonth,
@@ -35,7 +36,7 @@ function formFromHash(): Partial<FinOp> | null {
 }
 
 type Meta = { settings: { balance: number; balanceDate: string; minBalance: number }; balanceAt?: string | null; today: string; categories: Array<{ name: string; type: OpType }>; accounts: string[]; people: string[]; parties: string[]; lastMonth: string };
-type Tab = 'summary' | 'calendar' | 'tpl' | 'investors' | 'loans' | 'lists';
+type Tab = 'summary' | 'itogi' | 'growth' | 'balance' | 'tax' | 'calendar' | 'tpl' | 'investors' | 'loans' | 'lists';
 
 const nf0 = new Intl.NumberFormat('ru-RU', { maximumFractionDigits: 0 });
 const rub = (v: number | null | undefined) => (v === null || v === undefined || !Number.isFinite(v) ? '–' : `${nf0.format(v)} ₽`);
@@ -192,12 +193,16 @@ export function Finance() {
   return (
     <div className="sa fin">
       <div className="fin-tabs" role="tablist">
-        {([['summary', 'Сводка'], ['calendar', 'Календарь'], ['tpl', 'Справочник дней'], ['investors', 'Инвесторы'], ['loans', 'Кредиты'], ['lists', 'Справочники']] as Array<[Tab, string]>).map(([k, l]) => (
+        {([['summary', 'Сводка'], ['itogi', 'Итоги'], ['growth', 'Рост'], ['balance', 'Баланс'], ['tax', 'Налоги'], ['calendar', 'Календарь'], ['tpl', 'Справочник дней'], ['investors', 'Инвесторы'], ['loans', 'Кредиты'], ['lists', 'Справочники']] as Array<[Tab, string]>).map(([k, l]) => (
           <button key={k} role="tab" aria-selected={tab === k} className={tab === k ? 'on' : ''} onClick={() => go(k)}>{l}</button>
         ))}
       </div>
       {meta.err && <div className="fin-alert">Не удалось загрузить раздел: {meta.err}</div>}
       {meta.data && tab === 'summary' && <SummaryTab onOpenMonth={openMonth} meta={meta.data} onMetaChange={meta.reload} />}
+      {tab === 'itogi' && <ItogiTab />}
+      {tab === 'growth' && <GrowthTab />}
+      {tab === 'balance' && <BalanceTab />}
+      {tab === 'tax' && <TaxTab />}
       {meta.data && tab === 'calendar' && <CalendarTab month={month} setMonth={setMonth} meta={meta.data} linkForm={linkForm} onLinkFormUsed={() => setLinkForm(null)} onMetaChange={meta.reload} />}
       {meta.data && tab === 'tpl' && <TplTab meta={meta.data} onOpenMonth={openMonth} />}
       {meta.data && tab === 'investors' && <InvestorsTab meta={meta.data} onOpenMonth={openMonth} />}

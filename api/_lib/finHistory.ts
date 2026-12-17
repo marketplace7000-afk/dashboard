@@ -42,7 +42,8 @@ const WB_EVERY_MS = 6 * 60 * 60_000;
 
 export type FinMp = 'wb' | 'ozon';
 /** Статьи, ₽ (расходы — положительными, доход в «прочем» — отрицательным). units — штуки. */
-const METRICS = ['rev', 'commission', 'logistics', 'storage', 'other', 'ads_fin', 'units'] as const;
+/** rev_buyer (17.12.2026) — выручка по цене покупателя ПОСЛЕ СПП (база налога): WB retail_amount, Ozon sale_price. */
+const METRICS = ['rev', 'commission', 'logistics', 'storage', 'other', 'ads_fin', 'units', 'rev_buyer'] as const;
 type Metric = typeof METRICS[number];
 type SkuFin = Record<Metric, number>;
 /** дата → артикул (UPPER, '' — без артикула) → статьи. */
@@ -76,7 +77,7 @@ function bump(facts: DayFacts, date: string, sku: string, m: Metric, v: number):
   if (!day) facts.set(date, day = new Map());
   const key = sku.trim().toUpperCase();
   let f = day.get(key);
-  if (!f) day.set(key, f = { rev: 0, commission: 0, logistics: 0, storage: 0, other: 0, ads_fin: 0, units: 0 });
+  if (!f) day.set(key, f = { rev: 0, commission: 0, logistics: 0, storage: 0, other: 0, ads_fin: 0, units: 0, rev_buyer: 0 });
   f[m] += v;
 }
 
@@ -127,6 +128,8 @@ export function wbRowsToFacts(raw: any[]): { facts: DayFacts; coveredTo: string 
       const rev = sign * (r.retail_price_withdisc_rub || 0) * q;
       bump(facts, date, sku, 'rev', rev);
       bump(facts, date, sku, 'units', sign * q);
+      // retail_amount положителен и у возвратов — знак ставим сами
+      bump(facts, date, sku, 'rev_buyer', sign * (r.retail_amount || 0));
       // Удержано WB с цены продавца = цена до СПП − «к перечислению». СПП WB платит из своего
       // вознаграждения, поэтому эта разница и есть комиссия с эквайрингом, как у Ozon.
       bump(facts, date, sku, 'commission', rev - sign * (r.ppvz_for_pay || 0));
@@ -144,7 +147,8 @@ export function wbRowsToFacts(raw: any[]): { facts: DayFacts; coveredTo: string 
 
 async function collectWb(): Promise<string> {
   const last = Number(metaGet('wb:fetched_at') ?? 0);
-  const backfilled = metaGet('wb:backfill:v2') === '1';
+  // v3 (17.12): один раз заново с начала истории — заполнить rev_buyer за прошлые дни
+  const backfilled = metaGet('wb:backfill:v3') === '1';
   if (backfilled && Date.now() - last < WB_EVERY_MS) return 'WB: рано, раз в 6 ч';
   const from = backfilled ? mskDate(30) : HISTORY_START;
   const raw = await fetchWbDaily(from, mskDate(0));
@@ -153,7 +157,7 @@ async function collectWb(): Promise<string> {
   metaSet('wb:fetched_at', String(Date.now()));
   const prevCovered = metaGet('wb:covered_to') ?? '';
   if (coveredTo > prevCovered) metaSet('wb:covered_to', coveredTo);
-  if (!backfilled) metaSet('wb:backfill:v2', '1');
+  if (!backfilled) metaSet('wb:backfill:v3', '1');
   return `WB: строк ${raw.length}, дней ${n}, отчёт по ${coveredTo || prevCovered || '—'}`;
 }
 
@@ -175,7 +179,8 @@ async function collectOzon(): Promise<string> {
   // история — по 15 дней за проход, пока не дойдём до начала РНП.
   const dates: string[] = [];
   for (let x = mskDate(6); x <= today; x = addDays(x, 1)) dates.push(x);
-  let back = metaGet('ozon:backfill_to:v2') ?? addDays(mskDate(6), -1);
+  // v3 (17.12): история проходится заново — заполнить rev_buyer (дни с живым кэшем начислений запросов не дают)
+  let back = metaGet('ozon:backfill_to:v3') ?? addDays(mskDate(6), -1);
   for (let k = 0; k < 15 && back >= HISTORY_START; k++, back = addDays(back, -1)) dates.push(back);
   const facts: DayFacts = new Map();
   let failed = 0;
@@ -192,6 +197,8 @@ async function collectOzon(): Promise<string> {
           const sku = offerOf(p.sku);
           const rev = n(p.commission?.sale_amount ?? p.commission?.seller_price);
           bump(facts, date, sku, 'rev', rev);
+          // цена покупателя (после баллов и соинвеста Ozon); у возвратов отрицательная
+          bump(facts, date, sku, 'rev_buyer', n(p.commission?.sale_price));
           bump(facts, date, sku, 'commission', -n(p.commission?.commission ?? p.commission?.sale_commission));
           bump(facts, date, sku, 'logistics', -(p.delivery?.services ?? []).reduce((s, x) => s + n(x.accrued), 0));
           if (p.commission) bump(facts, date, sku, 'units', Math.sign(rev) * (Number(p.quantity) || 1));
@@ -225,7 +232,7 @@ async function collectOzon(): Promise<string> {
     }
   }
   const written = writeDays('ozon', facts);
-  metaSet('ozon:backfill_to:v2', back);
+  metaSet('ozon:backfill_to:v3', back);
   const covered = [...facts.keys(), metaGet('ozon:covered_to') ?? ''].sort().at(-1)!;
   if (covered) metaSet('ozon:covered_to', covered);
   return `Ozon: дней ${written}${failed ? `, не открылись ${failed}` : ''}, история с ${back < HISTORY_START ? HISTORY_START : addDays(back, 1)}`;
@@ -264,6 +271,8 @@ export type FinRange = {
   coveredTo: string | null;
   /** Выручка после возвратов по цене продавца (до СПП). */
   rev: number; commission: number; logistics: number; storage: number; other: number; adsFin: number; units: number;
+  /** Выручка по цене покупателя после СПП (база налога) — все товары, включая товары для выкупов. */
+  revBuyerAll: number;
   /** Себестоимость проданного по таблице «Склад». */
   cogs: number;
   /** Не учтены — артикулы без себестоимости в «Складе» (товары для выкупов) и их выручка. */
@@ -273,7 +282,7 @@ export type FinRange = {
 /** Финансы площадки за [from, to] из накопленной истории — только настоящие товары. */
 export function getFinRange(mp: FinMp, from: string, to: string): FinRange {
   const total = (Date.parse(to) - Date.parse(from)) / DAY_MS + 1;
-  const out: FinRange = { days: 0, total, coveredTo: metaGet(`${mp}:covered_to`), rev: 0, commission: 0, logistics: 0, storage: 0, other: 0, adsFin: 0, units: 0, cogs: 0, excluded: { skus: [], rev: 0 } };
+  const out: FinRange = { days: 0, total, coveredTo: metaGet(`${mp}:covered_to`), rev: 0, commission: 0, logistics: 0, storage: 0, other: 0, adsFin: 0, units: 0, revBuyerAll: 0, cogs: 0, excluded: { skus: [], rev: 0 } };
   const d = getDb();
   if (!d) return out;
   const rows = d.prepare('SELECT date, sku, metric, value FROM fin_fact WHERE mp = ? AND date >= ? AND date <= ?').all(mp, from, to) as Array<{ date: string; sku: string; metric: Metric; value: number }>;
@@ -285,11 +294,13 @@ export function getFinRange(mp: FinMp, from: string, to: string): FinRange {
     if (!cost.has(sku)) cost.set(sku, resolveCost(sku, costs)?.cost ?? null);
     return cost.get(sku)!;
   };
-  const key: Record<Metric, keyof FinRange> = { rev: 'rev', commission: 'commission', logistics: 'logistics', storage: 'storage', other: 'other', ads_fin: 'adsFin', units: 'units' };
+  const key: Record<Metric, keyof FinRange> = { rev: 'rev', commission: 'commission', logistics: 'logistics', storage: 'storage', other: 'other', ads_fin: 'adsFin', units: 'units', rev_buyer: 'revBuyerAll' };
   const unitsBySku = new Map<string, number>();
   const fake = new Set<string>();
   for (const r of rows) {
     const v = Number(r.value) || 0;
+    // налог платится со всех продаж, включая товары для выкупов
+    if (r.metric === 'rev_buyer') { out.revBuyerAll += v; continue; }
     // Без артикула — общие удержания (хранение, штрафы): входят всегда.
     if (r.sku && costOf(r.sku) === null) {
       if (r.metric === 'rev' && v) { fake.add(r.sku); out.excluded.rev += v; }
@@ -301,5 +312,6 @@ export function getFinRange(mp: FinMp, from: string, to: string): FinRange {
   for (const [sku, u] of unitsBySku) if (u > 0) out.cogs += u * (costOf(sku) ?? 0);
   out.excluded.skus = [...fake].sort();
   out.excluded.rev = Math.round(out.excluded.rev);
+  out.revBuyerAll = Math.round(out.revBuyerAll);
   return out;
 }

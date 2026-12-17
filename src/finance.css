@@ -656,3 +656,78 @@
   .fin-hist li { grid-template-columns: minmax(0, 1fr) auto; }
   .fin-hist .t { grid-column: 1 / -1; flex-direction: row; gap: 8px; }
 }
+
+/* ── Итоги · Рост · Баланс · Налоги (17.12.2026) ─────────────────────────── */
+.fin-tabs { flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; gap: 2px; }
+.fin-tabs button { flex: 0 0 auto; white-space: nowrap; font-size: 19px; padding: 7px 8px; }
+.fin-src { display: flex; flex-wrap: wrap; gap: 8px 16px; align-items: center; font-size: var(--sa-small); color: var(--muted); }
+.fin-src-tag { display: inline-block; border-radius: 999px; padding: 3px 12px; font-weight: 500; }
+.fin-src-tag i { display: inline-block; width: 9px; height: 9px; border-radius: 50%; background: currentColor; margin-right: 7px; vertical-align: 1px; }
+.fin-src-tag.api { background: #e6f4ea; color: #14622f; }
+.fin-src-tag.fin { background: #fff1db; color: var(--warn); }
+.fin-sum-table { table-layout: fixed; min-width: 860px; }
+.fin-sum-table th:first-child, .fin-sum-table td:first-child { width: 34%; white-space: normal; }
+.fin-sum-table td.r b { font-size: var(--sa-body); font-weight: 600; }
+.fin-sum-table .fin-rl { font-size: var(--sa-body); }
+.fin-pct { display: block; font-size: var(--sa-small); color: var(--muted); font-weight: 400; }
+.fin-sum-table th.mp { border-top: 4px solid var(--mp); font-size: var(--sa-cap); color: var(--text); font-weight: 600; }
+.fin-sum-table td.all, .fin-sum-table th.all { background: var(--bg-2); }
+.fin-sum-table tr.fin-grp td { padding-top: 16px; font-size: var(--sa-small); color: var(--muted); text-transform: uppercase; letter-spacing: .04em; border-bottom: 0; }
+.fin-sum-table tr.key td { border-top: 2px solid var(--border); }
+.fin-sum-table tr.key td.r b, .fin-sum-table tr.key .fin-rl { font-size: var(--sa-em); }
+.fin-takeaways { margin-top: 12px; font-size: var(--sa-body); font-weight: 500; }
+.fin-metric { flex-wrap: wrap; }
+.fin-bar-sp { justify-content: space-between; margin-bottom: 8px; }
+.fin-kpi.warnk { border-color: var(--bad); }
+.fin-diag { list-style: none; margin: 8px 0 0; padding: 0; }
+.fin-diag li { display: grid; grid-template-columns: 22px minmax(0, 1fr) auto; gap: 12px; padding: 12px 0; border-bottom: 1px solid var(--bg-3); align-items: start; font-size: var(--sa-body); }
+.fin-diag li .muted { font-size: var(--sa-small); }
+.fin-light { width: 16px; height: 16px; border-radius: 50%; margin-top: 5px; }
+.fin-light.g, .fin-lw.g { background: var(--good); } .fin-light.y, .fin-lw.y { background: var(--warn); } .fin-light.r, .fin-lw.r { background: var(--bad); }
+.fin-lw { color: #fff; border-radius: 999px; padding: 2px 10px; font-size: var(--sa-small); white-space: nowrap; }
+.fin-bal-top { display: grid; grid-template-columns: 320px minmax(0, 1fr); gap: 24px; align-items: center; }
+.fin-donut { position: relative; min-width: 0; }
+.fin-donut-c { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; pointer-events: none; }
+.fin-donut-c span { font-size: var(--sa-cap); color: var(--muted); }
+.fin-donut-c b { font-size: 40px; font-weight: 650; color: #0f766e; }
+.fin-bal-list > div:not(.fin-note) { display: grid; grid-template-columns: 14px minmax(0, 1fr) auto 64px; gap: 12px; padding: 9px 0; border-bottom: 1px solid var(--bg-3); align-items: center; font-size: var(--sa-body); }
+.fin-bal-list i { width: 12px; height: 12px; border-radius: 3px; display: block; }
+.fin-bal-list b { font-variant-numeric: tabular-nums; font-size: var(--sa-em); font-weight: 600; text-align: right; }
+.fin-bal-list em { font-style: normal; color: var(--muted); text-align: right; font-variant-numeric: tabular-nums; }
+.fin-bal-list .part span { padding-left: 18px; }
+.fin-bal-list .sub span { font-weight: 600; }
+.fin-bal-list .tot { border-top: 2px solid var(--border); border-bottom: 0; }
+.fin-legend { display: flex; flex-wrap: wrap; gap: 8px 18px; font-size: var(--sa-small); margin-top: 6px; }
+.fin-legend span { display: inline-flex; align-items: center; gap: 6px; }
+.fin-legend i { width: 18px; height: 4px; border-radius: 2px; display: inline-block; }
+.fin-legend i.band { height: 12px; background: rgba(15, 118, 110, .15); }
+.fin-assume { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 12px 20px; }
+.fin-assume > div, .fin-assume > label { display: flex; flex-direction: column; gap: 4px; min-width: 0; font-size: var(--sa-cap); }
+.fin-assume b { font-size: var(--sa-body); font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.fin-assume .input { font-size: var(--sa-cap); padding: 8px 10px; }
+.fin-ev { display: grid; grid-template-columns: 170px 190px 220px minmax(0, 1fr) auto; gap: 8px; margin-bottom: 8px; }
+.fin-ev .input { font-size: var(--sa-cap); padding: 7px 10px; min-width: 0; }
+.fin-tax-meter { padding: 44px 4px 4px; }
+.fin-tax-meter .bar { position: relative; height: 22px; border-radius: 999px; background: var(--bg-3); }
+.fin-tax-meter .fill { position: absolute; left: 0; top: 0; bottom: 0; border-radius: 999px; background: #121820; }
+.fin-tax-meter .fc { position: absolute; top: 0; bottom: 0; background: repeating-linear-gradient(45deg, #9aa5b1 0 4px, #d7dde5 4px 8px); border-radius: 0 999px 999px 0; }
+.fin-tax-tick { position: absolute; top: -8px; bottom: -8px; width: 2px; background: var(--muted); }
+.fin-tax-tick em { position: absolute; bottom: 100%; left: 50%; transform: translateX(-50%); white-space: nowrap; font-style: normal; font-size: var(--sa-small); color: var(--muted); padding-bottom: 2px; }
+.fin-tax-tick:last-child em { left: auto; right: 0; transform: none; }
+.fin-progress-l { display: flex; justify-content: space-between; flex-wrap: wrap; gap: 8px; margin-top: 12px; font-size: var(--sa-body); }
+.fin-tax-table tr.fc td { color: var(--muted); font-style: italic; }
+.fin-tax-table tr.tot td { border-top: 2px solid var(--border); }
+.fin-tax-table .fin-pill { margin-left: 8px; }
+.fin-tax-steps { display: grid; grid-template-columns: repeat(3, minmax(90px, 160px)) auto; gap: 8px; align-items: center; margin-bottom: 8px; font-size: var(--sa-cap); }
+.fin-tax-steps .input { font-size: var(--sa-cap); padding: 7px 10px; min-width: 0; }
+@media (max-width: 900px) { .fin-bal-top { grid-template-columns: 1fr; } .fin-ev { grid-template-columns: 1fr 1fr; } }
+@media (max-width: 640px) {
+  .fin-metric { flex-wrap: nowrap; overflow-x: auto; max-width: 100%; }
+  .fin-sum-table td:first-child { position: sticky; left: 0; background: #fff; min-width: 170px; z-index: 1; }
+  .fin-tax-tick em { display: none; }
+  .fin-donut-c b { font-size: 32px; }
+}
+.fin-tax-table { table-layout: fixed; min-width: 900px; }
+.fin-tax-table th:first-child { width: 20%; } .fin-tax-table th:nth-child(3) { width: 8%; } .fin-tax-table th:last-child { width: 13%; }
+.fin-tax-table td.r { white-space: normal; }
+.fin-tax-table td.r b, .fin-tax-table td.r > span:not(.fin-pct) { white-space: nowrap; }

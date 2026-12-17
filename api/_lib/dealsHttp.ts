@@ -29,7 +29,7 @@ export async function handleDeals(req: VercelRequest, res: VercelResponse, rest:
   const [what] = rest;
   try {
     if (req.method === 'GET' && !what) {
-      res.status(200).json({ ok: true, status: m.dealsStatus(), config: m.getDealsConfig(), recent: m.recentAlerts(30), agent: await agentState(), now: Date.now() });
+      res.status(200).json({ ok: true, status: m.dealsStatus(), config: m.getDealsConfig(), watch: m.watchState(), recent: m.recentAlerts(30), agent: await agentState(), now: Date.now() });
       return;
     }
     if (req.method === 'GET' && what === 'options') { res.status(200).json({ ok: true, ...(await m.dealCategoryOptions()) }); return; }

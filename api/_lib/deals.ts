@@ -11,8 +11,8 @@
 import { join } from 'node:path';
 import { mkdirSync } from 'node:fs';
 import {
-  DEFAULT_DEALS_CONFIG, mergeDealsConfig, inWindow, minutesLeftInWindow, isQuietTime, judgeDeal, mayRealert, pickHot, dueFirst, wbSoldWeekFromStock,
-  dealCaption, dealUrl, type DealsConfig, type DealMp, type DayPrice,
+  DEFAULT_DEALS_CONFIG, mergeDealsConfig, inWindow, minutesLeftInWindow, isQuietTime, judgeDeal, judgeWatch, mayRealert, pickHot, dueFirst, wbSoldWeekFromStock,
+  dealCaption, dealUrl, limitsFor, looseLimits, WATCH_GROUP, type DealsConfig, type DealMp, type DayPrice, type DealLimits,
 } from '../../shared/deals';
 /** Дата по Москве для момента времени (mskDate из mskDate.ts считает «дней назад от сейчас» — здесь нужен любой момент). */
 const mskDate = (ts: number) => new Date(ts + 3 * 3_600_000).toISOString().slice(0, 10);
@@ -51,6 +51,8 @@ function getDb(): any | null {
       CREATE INDEX IF NOT EXISTS alerts_sku ON alerts(mp, sku, at);
       CREATE TABLE IF NOT EXISTS kv (key TEXT PRIMARY KEY, value TEXT);
     `);
+    // 18.12: «Конкретные товары» — отметка watch у товара (старые базы — дописать столбец).
+    if (!db.prepare('PRAGMA table_info(items)').all().some((c: any) => c.name === 'watch')) db.exec('ALTER TABLE items ADD COLUMN watch INTEGER NOT NULL DEFAULT 0');
     return db;
   } catch (e) {
     initFailed = true;
@@ -72,22 +74,56 @@ export function saveDealsConfig(patch: Partial<DealsConfig>, now = Date.now()): 
   const prev = getDealsConfig();
   const next = mergeDealsConfig({ ...prev, ...patch });
   kvSet('config', next);
-  // Сменили категории или площадки — список «кто продаётся» собрать заново сразу (не ждать ночи),
-  // товары убранных категорий — убрать из слежки.
-  if (J(prev.categories) !== J(next.categories) || J(prev.mpEnabled) !== J(next.mpEnabled)) {
+  syncWatch(next, now);
+  // Сменили категории (разделы или рамки шире прежних) или площадки — список «кто продаётся» собрать заново сразу
+  // (не ждать ночи), товары убранных категорий — убрать из слежки. Рамки уже прежних — хватает пересчёта горячего списка.
+  const shape = (c: DealsConfig) => J(c.categories.map(x => [x.name, x.wbPath, x.ozonBranches]));
+  const wider = next.categories.some(n => { const o = prev.categories.find(x => x.name === n.name); return !!o && (n.minPrice < o.minPrice || n.maxPrice > o.maxPrice || n.minSoldWeek < o.minSoldWeek); });
+  if (shape(prev) !== shape(next) || wider || J(prev.mpEnabled) !== J(next.mpEnabled)) {
     const names = new Set(next.categories.map(c => c.name));
     const d = getDb();
-    for (const r of d?.prepare('SELECT DISTINCT category FROM items').all() ?? []) {
+    for (const r of d?.prepare('SELECT DISTINCT category FROM items WHERE watch = 0').all() ?? []) {
       const group = String(r.category ?? '').split(' · ')[0];
-      if (group && !names.has(group)) d.prepare('DELETE FROM items WHERE category = ?').run(r.category);
+      if (group && !names.has(group)) d.prepare('DELETE FROM items WHERE category = ? AND watch = 0').run(r.category);
     }
     for (const mp of ['wb', 'ozon'] as DealMp[]) {
       kvSet(`list:${mp}`, { night: nightOf(now), done: [], total: 0, finishedAt: null, blockedUntil: 0, limited: 0 });
       kvSet(`list_now:${mp}`, next.mpEnabled[mp]);
     }
     refreshHot(next, true);
-  }
+  } else if (J(prev.categories) !== J(next.categories)) refreshHot(next, true);
   return next;
+}
+
+/** «Конкретные товары» из настроек → товары в слежке (всегда в горячем списке); убранные — из слежки. */
+function syncWatch(cfg: DealsConfig, now: number): void {
+  const d = getDb();
+  if (!d) return;
+  const keep = new Set(cfg.watch.map(w => `${w.mp}:${w.sku}`));
+  d.exec('BEGIN');
+  try {
+    for (const w of cfg.watch) {
+      d.prepare(`INSERT INTO items(mp, sku, name, category, list_at, hot, watch) VALUES (?, ?, ?, ?, ?, 1, 1)
+        ON CONFLICT(mp, sku) DO UPDATE SET watch = 1, hot = 1, name = COALESCE(name, excluded.name)`).run(w.mp, w.sku, w.title || null, WATCH_GROUP, now);
+    }
+    for (const r of d.prepare('SELECT mp, sku, category FROM items WHERE watch = 1').all()) {
+      if (keep.has(`${r.mp}:${r.sku}`)) continue;
+      if (r.category === WATCH_GROUP) d.prepare('DELETE FROM items WHERE mp = ? AND sku = ?').run(r.mp, r.sku);
+      else d.prepare('UPDATE items SET watch = 0 WHERE mp = ? AND sku = ?').run(r.mp, r.sku);
+    }
+    d.exec('COMMIT');
+  } catch (e) { d.exec('ROLLBACK'); console.warn('[deals] конкретные товары не сохранены в слежку:', (e as Error).message); }
+}
+
+/** Состояние «Конкретных товаров» для раздела: последняя цена и когда проверяли. */
+export function watchState(): { mp: DealMp; sku: string; name: string | null; photo: string | null; lastPrice: number | null; inStock: boolean | null; checkedAt: number | null; url: string }[] {
+  const d = getDb();
+  if (!d) return [];
+  return getDealsConfig().watch.map(w => {
+    const r = d.prepare('SELECT name, photo, last_price, in_stock, checked_at FROM items WHERE mp = ? AND sku = ?').get(w.mp, w.sku);
+    return { mp: w.mp, sku: w.sku, name: r?.name ?? (w.title || null), photo: r?.photo ?? null, lastPrice: r?.last_price ?? null,
+      inStock: r?.in_stock == null ? null : !!r.in_stock, checkedAt: r?.checked_at ?? null, url: dealUrl(w.mp, w.sku) };
+  });
 }
 
 // ─── Бюджет запросов (общий с другими агентами, см. «Диспетчер API») ────────
@@ -144,7 +180,7 @@ function listDue(mp: DealMp, cfg: DealsConfig, now: number): boolean {
   if (st.night === night && (st.finishedAt || st.limited >= 3)) return false;
   if (inWindow(cfg.listWindow, now)) return true;
   if (kvGet<boolean>(`list_now:${mp}`, false)) return true;   // категории только что сменили — собрать сразу
-  return !getDb()?.prepare('SELECT 1 FROM items WHERE mp = ? LIMIT 1').get(mp);
+  return !getDb()?.prepare('SELECT 1 FROM items WHERE mp = ? AND watch = 0 LIMIT 1').get(mp);
 }
 
 // ─── Планировщик: какой кусок работы выдать агенту ─────────────────────────
@@ -163,6 +199,10 @@ export type DealTaskParams = {
   doneKeys?: string[];
   company_id?: string;
   minPrice: number; maxPrice: number; minSoldWeek: number;
+  /** Свои рамки категорий (18.12): агент фильтрует список по рамкам группы; без них — общие minPrice/maxPrice/minSoldWeek. */
+  groupLimits?: Record<string, Pick<DealLimits, 'minPrice' | 'maxPrice' | 'minSoldWeek'>>;
+  /** WB: конкретные товары — открыть их карточки (по одной странице на товар) до листания разделов. */
+  watchSkus?: string[];
   /** Сколько запросов можно потратить в этом куске, сколько минут он может длиться, пауза между запросами. */
   budget: number; maxMs: number; pauseMs: [number, number];
   /** Кабинет Ozon: серия запросов и пауза после неё (диспетчер API: 60 запросов → 3 мин). */
@@ -186,16 +226,19 @@ export async function planDealTask(now = Date.now(), opts: { untilNextScheduleMs
   if (!cfg.enabled) { lastIdleWhy = 'выключено'; return null; }
   const quiet = isQuietTime(cfg, now);
   if (quiet) { lastIdleWhy = quiet; return null; }
-  const base = { minPrice: cfg.minPrice, maxPrice: cfg.maxPrice, minSoldWeek: cfg.minSoldWeek };
+  const loose = looseLimits(cfg);
+  const groupLimits = Object.fromEntries(cfg.categories.map(c => [c.name, { minPrice: c.minPrice, maxPrice: c.maxPrice, minSoldWeek: c.minSoldWeek }]));
+  const base = { minPrice: loose.minPrice, maxPrice: loose.maxPrice, minSoldWeek: loose.minSoldWeek, groupLimits };
   // До ближайшего задания другого агента по расписанию: кусок должен закончиться за минуту до него.
   const capMin = opts.untilNextScheduleMs == null ? Infinity : Math.floor(opts.untilNextScheduleMs / 60_000) - 1;
   if (capMin < 2) { lastIdleWhy = 'скоро задание другого агента'; return null; }
-  const mps = (['ozon', 'wb'] as DealMp[]).filter(mp => cfg.mpEnabled[mp] && cfg.categories.some(c => mp === 'wb' ? c.wbPath.length > 0 : c.ozonBranches.length > 0));
-  if (!mps.length) { lastIdleWhy = 'не выбраны категории или площадки'; return null; }
+  const hasCats = (mp: DealMp) => cfg.categories.some(c => mp === 'wb' ? c.wbPath.length > 0 : c.ozonBranches.length > 0);
+  const mps = (['ozon', 'wb'] as DealMp[]).filter(mp => cfg.mpEnabled[mp] && (hasCats(mp) || cfg.watch.some(w => w.mp === mp)));
+  if (!mps.length) { lastIdleWhy = 'не выбраны категории, товары или площадки'; return null; }
 
   // 1. Список «кто продаётся» (ночью; кусок до listChunkMin и не дальше конца окна).
   for (const mp of mps) {
-    if (!listDue(mp, cfg, now)) continue;
+    if (!hasCats(mp) || !listDue(mp, cfg, now)) continue;
     const inWin = inWindow(cfg.listWindow, now);
     const mins = Math.min(capMin, inWin ? Math.min(cfg.listChunkMin, minutesLeftInWindow(cfg.listWindow, now) - 1) : cfg.chunkMin);
     const budget = Math.min(budgetLeft(mp, cfg, now, 'list'), Math.ceil(cfg.listBudgetPerHour[mp] * mins / 60));
@@ -246,16 +289,23 @@ export async function planDealTask(now = Date.now(), opts: { untilNextScheduleMs
     }
   }
   plan.sort((x, y) => y.overdue - x.overdue);
-  const pick = plan[0];
-  if (!pick) { lastIdleWhy = 'всё проверено вовремя или бюджет часа исчерпан'; return null; }
+  if (!plan.length) { lastIdleWhy = 'всё проверено вовремя или бюджет часа исчерпан'; return null; }
+  // 17.12: площадка без товаров (список WB собрался пустым) не перекрывает другую — берём первую
+  // по срочности, у которой есть что проверять. Раньше пустой WB всегда побеждал и Ozon стоял.
   const chunk = Math.min(cfg.chunkMin, capMin);
-  const budget = Math.min(budgetLeft(pick.mp, cfg, now), Math.ceil(cfg.budgetPerHour[pick.mp] * chunk / 60));
-  const limit = budget * ITEMS_PER_REQUEST[pick.mp];
-  const rows = d.prepare('SELECT sku, checked_at FROM items WHERE mp = ? AND hot = ? ORDER BY COALESCE(checked_at, 0) LIMIT ?')
-    .all(pick.mp, pick.tier === 'hot' ? 1 : 0, limit);
-  const due: { sku: string; lastChecked: number | null }[] = rows.map((r: any) => ({ sku: String(r.sku), lastChecked: r.checked_at ?? null }));
-  const skus = dueFirst(due, limit).map(r => r.sku);
-  if (!skus.length) { lastIdleWhy = 'нет товаров для проверки'; return null; }
+  let pick: (typeof plan)[number] | null = null, budget = 0, skus: string[] = [];
+  const empty = new Set<string>();
+  for (const c of plan) {
+    const b = Math.min(budgetLeft(c.mp, cfg, now), Math.ceil(cfg.budgetPerHour[c.mp] * chunk / 60));
+    const limit = b * ITEMS_PER_REQUEST[c.mp];
+    const rows = d.prepare('SELECT sku, checked_at FROM items WHERE mp = ? AND hot = ? ORDER BY COALESCE(checked_at, 0) LIMIT ?')
+      .all(c.mp, c.tier === 'hot' ? 1 : 0, limit);
+    const due: { sku: string; lastChecked: number | null }[] = rows.map((r: any) => ({ sku: String(r.sku), lastChecked: r.checked_at ?? null }));
+    const s = dueFirst(due, limit).map(r => r.sku);
+    if (s.length) { pick = c; budget = b; skus = s; break; }
+    empty.add(c.mp === 'wb' ? 'WB' : 'Ozon');
+  }
+  if (!pick) { lastIdleWhy = `нет товаров для проверки (список пуст: ${[...empty].join(', ')})`; return null; }
   const pause: [number, number] = pick.mp === 'wb' ? [1500, 2500] : [1500, 3500];
   if (pick.mp === 'wb') {
     // 17.12: витрина WB отвечает только на запросы самой страницы — агент листает страницы каталога
@@ -263,8 +313,11 @@ export async function planDealTask(now = Date.now(), opts: { untilNextScheduleMs
     // где и стоят товары с продажами. Цены приходят сразу по 100 товаров со страницы.
     const round = kvGet<{ done: string[]; total: number }>('wbround', { done: [], total: 0 });
     if (round.total > 0 && round.done.length >= round.total) { round.done = []; kvSet('wbround', round); }
+    // Конкретные товары WB — их карточки (не чаще раза в hotEveryMin.wb × 3, до 10 за кусок).
+    const watchSkus = cfg.watch.length ? d.prepare('SELECT sku FROM items WHERE mp = ? AND watch = 1 AND COALESCE(checked_at, 0) < ? ORDER BY COALESCE(checked_at, 0) LIMIT 10')
+      .all('wb', now - cfg.hotEveryMin.wb * 3 * 60_000).map((r: any) => String(r.sku)) : [];
     return { ...base, marketplace: 'wb', mode: 'prices', tier: pick.tier, wbPaths: wbPathsOf(cfg), doneKeys: round.done, pagesPerLeaf: WB_PRICE_PAGES,
-      budget, maxMs: chunk * 60_000, pauseMs: pause };
+      watchSkus, budget, maxMs: chunk * 60_000, pauseMs: pause };
   }
   return { ...base, marketplace: pick.mp, mode: 'prices', tier: pick.tier, skus, budget, maxMs: chunk * 60_000, pauseMs: pause, series: pick.mp === 'ozon' ? 120 : undefined, seriesPauseMs: pick.mp === 'ozon' ? 180_000 : undefined };
 }
@@ -276,14 +329,15 @@ function refreshHot(cfg: DealsConfig, force = false): void {
   const last = kvGet<number>('hot_at', 0);
   if (!force && Date.now() - last < 30 * 60_000) return;
   for (const mp of ['wb', 'ozon'] as DealMp[]) {
-    const all = d.prepare('SELECT sku, sold_week, avg_price, rank, checked_at FROM items WHERE mp = ?').all(mp)
-      .map((r: any) => ({ sku: String(r.sku), soldWeek: r.sold_week ?? null, usual: r.avg_price ?? null, lastChecked: r.checked_at ?? null, rank: r.rank ?? null }));
+    const all = d.prepare('SELECT sku, sold_week, avg_price, rank, checked_at, category FROM items WHERE mp = ? AND watch = 0').all(mp)
+      .map((r: any) => ({ sku: String(r.sku), soldWeek: r.sold_week ?? null, usual: r.avg_price ?? null, lastChecked: r.checked_at ?? null, rank: r.rank ?? null, category: r.category ?? null }));
     const hot = pickHot(all, cfg.hotSize[mp], cfg);
     d.exec('BEGIN');
     try {
       d.prepare('UPDATE items SET hot = 0 WHERE mp = ?').run(mp);
       const up = d.prepare('UPDATE items SET hot = 1 WHERE mp = ? AND sku = ?');
       for (const s of hot) up.run(mp, s);
+      d.prepare('UPDATE items SET hot = 1 WHERE mp = ? AND watch = 1').run(mp);   // конкретные товары — всегда
       d.exec('COMMIT');
     } catch (e) { d.exec('ROLLBACK'); console.warn('[deals] горячий список не обновлён:', (e as Error).message); }
   }
@@ -370,20 +424,24 @@ export async function ingestDeals(b: DealsIngest, now = Date.now()): Promise<{ s
     }
     if (!price) continue;
     const history: DayPrice[] = hist.all(mp, sku, from).map((r: any) => ({ day: r.day, price: Number(r.price) }));
-    const v = judgeDeal(price, history, today, cfg, {
+    // Конкретный товар — свои условия (цель по цене или %); товар из категории — условия его категории.
+    const w = item.watch ? cfg.watch.find(x => x.mp === mp && x.sku === sku) : undefined;
+    const vw = w ? judgeWatch(price, history, today, w, { fallbackAvg: mp === 'ozon' ? item.avg_price : null, inStock: p.inStock }) : null;
+    const v = vw?.deal ? vw : item.category === WATCH_GROUP ? (vw ?? judgeWatch(price, history, today, { minDiscountPct: null, targetPrice: null })) : judgeDeal(price, history, today, { ...cfg, ...limitsFor(cfg, item.category) }, {
       fallbackAvg: mp === 'ozon' ? item.avg_price : null,
       soldWeek: item.sold_week ?? null,
       inStock: p.inStock,
     });
     // Цена дня — самая низкая за день; пишем после решения, чтобы сегодняшняя скидка не вошла в «обычную цену».
     d.prepare('INSERT INTO prices(mp, sku, day, price) VALUES (?, ?, ?, ?) ON CONFLICT DO UPDATE SET price = MIN(price, excluded.price)').run(mp, sku, today, price);
-    if (!v.deal || !v.usual) continue;
+    if (!v.deal || (!v.usual && !vw?.deal)) continue;
     const la = lastAlert.get(mp, sku);
     if (!mayRealert(la ? { at: Number(la.at), price: Number(la.price) } : null, price, now, cfg)) continue;
     const caption = dealCaption({
       mp, name: item.name || p.name || sku, brand: item.brand || p.brand, seller: item.seller || p.seller, url: dealUrl(mp, sku), category: item.category,
       price, usual: v.usual, min30: v.min30, pct: v.pct, soldWeek: item.sold_week ?? null,
       usualSource: history.filter(h => h.day < today).length >= 3 ? 'history' : 'market', at: now,
+      watch: vw?.deal ? vw.why : undefined,
     });
     let photo = item.photo || p.photo || '';
     if (!photo && mp === 'wb') { try { const { wbImageUrl } = await import('./wbBasket'); photo = wbImageUrl(Number(sku)); } catch (e) { console.warn('[deals] фото WB:', (e as Error).message); } }
@@ -412,7 +470,7 @@ function pruneOld(now: number): void {
   d?.prepare('DELETE FROM prices WHERE day < ?').run(before);
   d?.prepare('DELETE FROM stock WHERE day < ?').run(before);
   // Товары, которых нет в списке 14 дней (перестали продаваться), — убрать.
-  d?.prepare('DELETE FROM items WHERE list_at < ?').run(now - 14 * 86_400_000);
+  d?.prepare('DELETE FROM items WHERE list_at < ? AND watch = 0').run(now - 14 * 86_400_000);
   kvSet('pruned_at', now);
 }
 

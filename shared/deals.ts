@@ -16,7 +16,23 @@ export type DealMp = 'wb' | 'ozon';
  * Категория поиска (выбирается в разделе «Скидки»): путь в меню витрины WB и ветки дерева категорий Ozon
  * в виде «Раздел > Подраздел». Пустой путь WB / пустые ветки Ozon — на этой площадке категорию не ищем.
  */
-export type DealCategory = { name: string; wbPath: string[]; ozonBranches: string[] };
+export type DealCategory = {
+  name: string; wbPath: string[]; ozonBranches: string[];
+  /** Свои условия категории (18.12.2026, владелец: «у каждого блока — свои условия»). */
+  minDiscountPct: number; minPrice: number; maxPrice: number; minSoldWeek: number;
+};
+
+/** Условия поиска одной категории. */
+export type DealLimits = Pick<DealCategory, 'minDiscountPct' | 'minPrice' | 'maxPrice' | 'minSoldWeek'>;
+
+/**
+ * Конкретный товар, за ценой которого следим (18.12.2026): сообщение, если цена опустилась до targetPrice
+ * или скидка к обычной цене товара не меньше minDiscountPct. Хотя бы одно из условий задано.
+ */
+export type DealWatch = { mp: DealMp; sku: string; title: string; minDiscountPct: number | null; targetPrice: number | null };
+
+/** Название группы для товаров из «Конкретных товаров» (поле category у товара). */
+export const WATCH_GROUP = 'Конкретный товар';
 
 /** Окно времени по Москве «ЧЧ:ММ-ЧЧ:ММ» (может переходить через полночь). */
 export type TimeWindow = string;
@@ -26,7 +42,9 @@ export type DealsConfig = {
   /** На каких площадках искать. */
   mpEnabled: Record<DealMp, boolean>;
   categories: DealCategory[];
-  /** Скидка к обычной цене, %. */
+  /** Конкретные товары. */
+  watch: DealWatch[];
+  /** Условия по умолчанию для новой категории (у каждой категории дальше свои). Скидка к обычной цене, %. */
   minDiscountPct: number;
   minPrice: number;
   maxPrice: number;
@@ -68,18 +86,22 @@ export type DealsConfig = {
   listChunkMin: number;
 };
 
+/** Решение владельца 17.12 для категорий ремонта. */
+const REPAIR_LIMITS: DealLimits = { minDiscountPct: 30, minPrice: 2500, maxPrice: 200_000, minSoldWeek: 5 };
+
 export const DEFAULT_DEALS_CONFIG: DealsConfig = {
   enabled: true,
   mpEnabled: { wb: true, ozon: true },
   categories: [
-    { name: 'Отделочные материалы', wbPath: ['Для ремонта', 'Отделочные материалы'],
+    { ...REPAIR_LIMITS, name: 'Отделочные материалы', wbPath: ['Для ремонта', 'Отделочные материалы'],
       ozonBranches: ['Строительство и ремонт > Плитка и керамогранит', 'Строительство и ремонт > Обои и покрытия', 'Строительство и ремонт > Стеновые панели', 'Строительство и ремонт > Напольные покрытия', 'Строительство и ремонт > Потолочные системы', 'Строительство и ремонт > Декор и лепнина'] },
-    { name: 'Сантехника', wbPath: ['Для ремонта', 'Сантехника'],
+    { ...REPAIR_LIMITS, name: 'Сантехника', wbPath: ['Для ремонта', 'Сантехника'],
       ozonBranches: ['Строительство и ремонт > Сантехника', 'Строительство и ремонт > Арматура и аксессуары для сантехники', 'Строительство и ремонт > Смесители и душевые системы', 'Строительство и ремонт > Санфаянс и ванны', 'Строительство и ремонт > Души и душевые кабины', 'Строительство и ремонт > Водоснабжение и инженерная сантехника', 'Строительство и ремонт > Водоотведение и канализация'] },
-    { name: 'Строительные материалы', wbPath: ['Для ремонта', 'Стройматериалы'],
+    { ...REPAIR_LIMITS, name: 'Строительные материалы', wbPath: ['Для ремонта', 'Стройматериалы'],
       ozonBranches: ['Строительство и ремонт > Строительные смеси', 'Строительство и ремонт > Строительные блоки', 'Строительство и ремонт > Изоляционные материалы', 'Строительство и ремонт > Кровля', 'Строительство и ремонт > Гипсокартон и листовые материалы', 'Строительство и ремонт > Древесно-плитные материалы', 'Строительство и ремонт > Пиломатериал', 'Строительство и ремонт > Металлопрокат и металлоконструкции', 'Строительство и ремонт > Труба, свая, профиль', 'Строительство и ремонт > Поликарбонат и оргстекло', 'Строительство и ремонт > Строительная химия', 'Строительство и ремонт > Клей бытовой и строительный', 'Строительство и ремонт > Конструкционные материалы', 'Строительство и ремонт > Ленты монтажные и клейкие'] },
-    { name: 'Электрика', wbPath: ['Для ремонта', 'Электрика'], ozonBranches: ['Строительство и ремонт > Электрика', 'Строительство и ремонт > Электроустановочные изделия', 'Строительство и ремонт > Кабели и провод'] },
+    { ...REPAIR_LIMITS, name: 'Электрика', wbPath: ['Для ремонта', 'Электрика'], ozonBranches: ['Строительство и ремонт > Электрика', 'Строительство и ремонт > Электроустановочные изделия', 'Строительство и ремонт > Кабели и провод'] },
   ],
+  watch: [],
   minDiscountPct: 30,
   minPrice: 2500,
   maxPrice: 200_000,
@@ -108,15 +130,66 @@ export const DEFAULT_DEALS_CONFIG: DealsConfig = {
 const isWindow = (v: unknown): v is TimeWindow => typeof v === 'string' && /^\d{1,2}:\d{2}-\d{1,2}:\d{2}$/.test(v);
 
 /** Категория из настроек: старый вид (wbMenu, ветки Ozon без раздела) приводится к новому. */
-export function normCategory(c: any): DealCategory | null {
+export function normCategory(c: any, def: DealLimits = REPAIR_LIMITS): DealCategory | null {
   const name = String(c?.name ?? '').trim().slice(0, 80);
   if (!name) return null;
   const wbPath = Array.isArray(c?.wbPath) ? c.wbPath.map((x: unknown) => String(x).trim()).filter(Boolean).slice(0, 4)
     : c?.wbMenu ? ['Для ремонта', String(c.wbMenu)] : [];
   const ozonBranches = (Array.isArray(c?.ozonBranches) ? c.ozonBranches : []).map((x: unknown) => String(x).trim()).filter(Boolean)
     .map((x: string) => x.includes(' > ') ? x : `Строительство и ремонт > ${x}`).slice(0, 60);
-  return { name, wbPath, ozonBranches };
+  return { name, wbPath, ozonBranches, ...normLimits(c, def) };
 }
+
+const numIn = (v: unknown, fb: number, min: number, max: number) => { const n = Number(v); return v !== null && v !== '' && Number.isFinite(n) && n >= min && n <= max ? n : fb; };
+
+/** Условия категории: битые поля — из умолчаний; «до» не меньше «от». */
+export function normLimits(c: any, def: DealLimits): DealLimits {
+  const minPrice = numIn(c?.minPrice, def.minPrice, 0, 10_000_000);
+  const maxPrice = Math.max(minPrice + 1, numIn(c?.maxPrice, def.maxPrice, 1, 10_000_000));
+  return { minDiscountPct: numIn(c?.minDiscountPct, def.minDiscountPct, 5, 95), minPrice, maxPrice, minSoldWeek: numIn(c?.minSoldWeek, def.minSoldWeek, 0, 100_000) };
+}
+
+/** Ссылка или артикул товара → площадка и артикул. Голые цифры — площадка из mpHint. */
+export function parseProductRef(text: string, mpHint?: DealMp): { mp: DealMp; sku: string } | null {
+  const t = String(text ?? '').trim();
+  const wb = t.match(/wildberries\.ru\/catalog\/(\d{4,12})/i) ?? t.match(/wb\.ru\/catalog\/(\d{4,12})/i);
+  if (wb) return { mp: 'wb', sku: wb[1] };
+  if (/ozon\.ru/i.test(t)) {
+    const oz = t.match(/\/product\/(?:[^/?#]*-)?(\d{5,13})\/?/i);
+    return oz ? { mp: 'ozon', sku: oz[1] } : null;
+  }
+  if (/^\d{4,13}$/.test(t) && mpHint) return { mp: mpHint, sku: t };
+  return null;
+}
+
+/** Конкретный товар из настроек: нужен артикул и хотя бы одно условие. */
+export function normWatch(w: any): DealWatch | null {
+  const mp: DealMp = w?.mp === 'ozon' ? 'ozon' : w?.mp === 'wb' ? 'wb' : (null as any);
+  const sku = String(w?.sku ?? '').trim();
+  if (!mp || !/^\d{4,13}$/.test(sku)) return null;
+  const pct = w?.minDiscountPct == null || w.minDiscountPct === '' ? null : numIn(w.minDiscountPct, NaN, 1, 95);
+  const target = w?.targetPrice == null || w.targetPrice === '' ? null : numIn(w.targetPrice, NaN, 1, 10_000_000);
+  const minDiscountPct = Number.isFinite(pct as number) ? pct : null, targetPrice = Number.isFinite(target as number) ? Math.round(target as number) : null;
+  if (minDiscountPct == null && targetPrice == null) return null;
+  return { mp, sku, title: String(w?.title ?? '').trim().slice(0, 120), minDiscountPct, targetPrice };
+}
+
+/** Условия для товара по его категории («Группа · раздел»); категории нет — общие умолчания. */
+export function limitsFor(cfg: DealsConfig, category: string | null | undefined): DealLimits {
+  const group = String(category ?? '').split(' · ')[0];
+  const c = cfg.categories.find(x => x.name === group);
+  return c ? { minDiscountPct: c.minDiscountPct, minPrice: c.minPrice, maxPrice: c.maxPrice, minSoldWeek: c.minSoldWeek }
+    : { minDiscountPct: cfg.minDiscountPct, minPrice: cfg.minPrice, maxPrice: cfg.maxPrice, minSoldWeek: cfg.minSoldWeek };
+}
+
+/** Самые широкие рамки по всем категориям — для фильтра цены в адресе каталога, когда раздел общий. */
+export function looseLimits(cfg: DealsConfig): DealLimits {
+  const cs: DealLimits[] = cfg.categories.length ? cfg.categories : [cfg];
+  return { minDiscountPct: Math.min(...cs.map(c => c.minDiscountPct)), minPrice: Math.min(...cs.map(c => c.minPrice)),
+    maxPrice: Math.max(...cs.map(c => c.maxPrice)), minSoldWeek: Math.min(...cs.map(c => c.minSoldWeek)) };
+}
+
+const dedupWatch = (ws: DealWatch[]) => { const seen = new Set<string>(); return ws.filter(w => { const k = `${w.mp}:${w.sku}`; if (seen.has(k)) return false; seen.add(k); return true; }); };
 
 /** Настройки из хранилища поверх умолчаний: неизвестные и битые поля игнорируются. */
 export function mergeDealsConfig(saved: unknown): DealsConfig {
@@ -128,7 +201,9 @@ export function mergeDealsConfig(saved: unknown): DealsConfig {
   return {
     enabled: typeof s.enabled === 'boolean' ? s.enabled : d.enabled,
     mpEnabled: { wb: typeof s.mpEnabled?.wb === 'boolean' ? s.mpEnabled.wb : d.mpEnabled.wb, ozon: typeof s.mpEnabled?.ozon === 'boolean' ? s.mpEnabled.ozon : d.mpEnabled.ozon },
-    categories: Array.isArray(s.categories) ? s.categories.map(normCategory).filter((c): c is DealCategory => !!c) : d.categories,
+    // У старых сохранённых категорий своих условий нет — берут общие, которые были заданы до 18.12.
+    categories: Array.isArray(s.categories) ? s.categories.map(c => normCategory(c, normLimits(s, d))).filter((c): c is DealCategory => !!c) : d.categories,
+    watch: Array.isArray(s.watch) ? dedupWatch(s.watch.map(normWatch).filter((w): w is DealWatch => !!w)).slice(0, 200) : d.watch,
     minDiscountPct: num(s.minDiscountPct, d.minDiscountPct, 5, 95),
     minPrice: num(s.minPrice, d.minPrice, 0),
     maxPrice: num(s.maxPrice, d.maxPrice, 1),
@@ -228,6 +303,18 @@ export function judgeDeal(price: number, history: DayPrice[], today: string, cfg
   return { deal: true, pct, usual: u.usual, min30: u.min30, why: 'скидка' };
 }
 
+/** Конкретный товар: цена дошла до цели или скидка к обычной цене товара не меньше заданной. Продажи и рамки цены не важны. */
+export function judgeWatch(price: number, history: DayPrice[], today: string, w: Pick<DealWatch, 'minDiscountPct' | 'targetPrice'>, opts?: { fallbackAvg?: number | null; inStock?: boolean }): DealVerdict {
+  const u = usualPrice(history, today, opts?.fallbackAvg);
+  const pct = u.usual ? Math.round((1 - price / u.usual) * 1000) / 10 : 0;
+  const no = (why: string): DealVerdict => ({ deal: false, pct, usual: u.usual, min30: u.min30, why });
+  if (!(price > 0)) return no('нет цены');
+  if (opts?.inStock === false) return no('нет в наличии');
+  if (w.targetPrice && price <= w.targetPrice) return { deal: true, pct, usual: u.usual, min30: u.min30, why: `цена не выше ${w.targetPrice} ₽` };
+  if (w.minDiscountPct && u.usual && pct >= w.minDiscountPct) return { deal: true, pct, usual: u.usual, min30: u.min30, why: `скидка от ${w.minDiscountPct} %` };
+  return no(u.usual || w.targetPrice ? 'условие не выполнено' : 'мало истории цены');
+}
+
 /** Можно ли снова написать о товаре: прошло repeatDays или цена упала ещё на reAlertExtraPct от прошлого сообщения. */
 export function mayRealert(last: { at: number; price: number } | null, price: number, now: number, cfg: DealsConfig): boolean {
   if (!last) return true;
@@ -238,11 +325,11 @@ export function mayRealert(last: { at: number; price: number } | null, price: nu
 // ─── Горячий список ─────────────────────────────────────────────────────────
 
 /** rank — место в выдаче «по популярности» (WB, пока продажи по остаткам не посчитаны). */
-export type DealItemLite = { sku: string; soldWeek: number | null; usual: number | null; lastChecked: number | null; rank?: number | null };
+export type DealItemLite = { sku: string; soldWeek: number | null; usual: number | null; lastChecked: number | null; rank?: number | null; category?: string | null };
 
 /** Горячий список: товары в рамках цены с наибольшими продажами; без оценки продаж — по месту в выдаче, в конец. */
 export function pickHot(items: DealItemLite[], size: number, cfg: DealsConfig): Set<string> {
-  const ok = items.filter(i => (i.usual == null || (i.usual >= cfg.minPrice && i.usual <= cfg.maxPrice)) && (i.soldWeek == null || i.soldWeek >= cfg.minSoldWeek));
+  const ok = items.filter(i => { const l = limitsFor(cfg, i.category); return (i.usual == null || (i.usual >= l.minPrice && i.usual <= l.maxPrice)) && (i.soldWeek == null || i.soldWeek >= l.minSoldWeek); });
   ok.sort((a, b) => ((b.soldWeek ?? -1) - (a.soldWeek ?? -1)) || ((a.rank ?? 1e9) - (b.rank ?? 1e9)));
   return new Set(ok.slice(0, size).map(i => i.sku));
 }
@@ -273,17 +360,20 @@ const rub = (n: number | null | undefined) => n == null ? '—' : `${Math.round(
 
 export type DealMessage = {
   mp: DealMp; name: string; brand?: string; seller?: string; url: string; category?: string;
-  price: number; usual: number; min30: number | null; pct: number; soldWeek: number | null; usualSource: 'history' | 'market' | 'none';
+  price: number; usual: number | null; min30: number | null; pct: number; soldWeek: number | null; usualSource: 'history' | 'market' | 'none';
   at: number;
+  /** Конкретный товар: какое условие сработало («цена не выше 5000 ₽»). */
+  watch?: string;
 };
 
 /** Подпись к фото (HTML, ≤ 1024 знаков — предел Telegram для подписи). */
 export function dealCaption(m: DealMessage): string {
   const when = new Date(m.at + 3 * 3_600_000).toISOString();
   const lines = [
-    `🔥 <b>−${Math.round(m.pct)} %</b>  ${esc(m.name).slice(0, 180)}`,
+    m.watch ? `🎯 <b>${m.pct >= 1 ? `−${Math.round(m.pct)} %` : rub(m.price)}</b>  ${esc(m.name).slice(0, 180)}` : `🔥 <b>−${Math.round(m.pct)} %</b>  ${esc(m.name).slice(0, 180)}`,
+    m.watch ? `Ваш товар: ${esc(m.watch)}` : '',
     `${m.mp === 'wb' ? 'WB' : 'Ozon'}${m.brand ? ` · ${esc(m.brand)}` : ''}${m.seller ? ` · продавец «${esc(m.seller).slice(0, 60)}»` : ''}`,
-    `Было: ${rub(m.usual)} (${m.usualSource === 'market' ? 'средняя цена за 28 дн.' : 'обычная цена за 4 недели'})`,
+    m.usual ? `Было: ${rub(m.usual)} (${m.usualSource === 'market' ? 'средняя цена за 28 дн.' : 'обычная цена за 4 недели'})` : '',
     `Сейчас: <b>${rub(m.price)}</b>`,
     m.min30 ? `Минимум за 30 дней был ${rub(m.min30)}` : '',
     m.soldWeek != null ? `Продажи: ~${m.soldWeek} шт/нед${m.mp === 'wb' ? ' (оценка)' : ''}` : '',

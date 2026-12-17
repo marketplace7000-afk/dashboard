@@ -25,8 +25,15 @@ type P = {
   marketplace: 'wb' | 'ozon'; mode: 'list' | 'prices'; tier?: 'hot' | 'warm'; skus?: string[];
   ozonTypes?: { group: string; typeId: string }[]; wbPaths?: { group: string; path: string[] }[]; doneKeys?: string[]; pagesPerLeaf?: number;
   company_id?: string; minPrice: number; maxPrice: number; minSoldWeek: number;
+  /** Свои рамки категорий (18.12); группы нет — общие minPrice/maxPrice/minSoldWeek. */
+  groupLimits?: Record<string, Lim>;
+  /** WB: конкретные товары — открыть их карточки. */
+  watchSkus?: string[];
   budget: number; maxMs: number; pauseMs: [number, number]; series?: number; seriesPauseMs?: number;
 };
+
+type Lim = { minPrice: number; maxPrice: number; minSoldWeek: number };
+const limOf = (p: P, group: string): Lim => p.groupLimits?.[group] ?? p;
 
 class Stop extends Error { constructor(public kind: 'captcha' | 'login' | 'limited' | 'cancelled', msg: string) { super(msg); } }
 
@@ -91,6 +98,7 @@ async function ozonList(task: AgentTask, page: Page, p: P, pace: Pacer): Promise
   for (const t of types) {
     if (!pace.canGo) break;
     const items: any[] = [];
+    const lim = limOf(p, t.group);
     let offset = 0, finished = false;
     while (pace.canGo) {
       const r = await page.evaluate(OZ_PAGE_REQ(cid, t.typeId, offset)) as { status: number; retryAfter: number; items: any[] };
@@ -106,9 +114,9 @@ async function ozonList(task: AgentTask, page: Page, p: P, pace: Pacer): Promise
       let good = 0;
       for (const x of month) {
         const sold = Number(x.soldCount) || 0, avg = Number(x.avgPrice) || 0;
-        if (sold < p.minSoldWeek * 4) continue;
+        if (sold < lim.minSoldWeek * 4) continue;
         good++;
-        if (avg < p.minPrice * 0.7 || avg > p.maxPrice) continue;   // 0,7: товар уже со скидкой тоже нужен
+        if (avg < lim.minPrice * 0.7 || avg > lim.maxPrice) continue;   // 0,7: товар уже со скидкой тоже нужен
         items.push({ sku: String(x.sku), name: x.name || x.skuName, brand: x.brand, seller: x.sellerName, photo: x.photo,
           category: x.category3 ? `${t.group} · ${x.category3}` : t.group, soldWeek: Math.round(sold * 7 / 28), avgPrice: Math.round(avg) });
       }
@@ -158,7 +166,7 @@ type WbProd = { id: string; name?: string; brand?: string; supplier?: string; pr
  * не шлём: с 17.12 она отвечает только на запросы страницы (подпись защиты), а подделывать её мы не будем.
  * Каждая страница ответа (до 100 товаров) — один запрос в бюджете. Возвращает, дошли ли до конца раздела.
  */
-async function wbBrowse(page: Page, leafUrl: string, p: P, pace: Pacer, maxPages: number,
+async function wbBrowse(page: Page, leafUrl: string, p: Lim, pace: Pacer, maxPages: number,
   onPage: (prods: WbProd[], n: number) => Promise<void>): Promise<{ pages: number; ended: boolean }> {
   const got: { status: number; prods: WbProd[] }[] = [];
   const on = (r: any) => {
@@ -211,11 +219,12 @@ async function wbList(task: AgentTask, page: Page, p: P, pace: Pacer): Promise<s
   for (const leaf of left) {
     if (!pace.canGo) break;
     const items: any[] = [];
+    const lim = limOf(p, leaf.group);
     let res: { pages: number; ended: boolean };
     try {
-      res = await wbBrowse(page, leaf.url, p, pace, p.pagesPerLeaf ?? 20, async (prods, n) => {
+      res = await wbBrowse(page, leaf.url, lim, pace, p.pagesPerLeaf ?? 20, async (prods, n) => {
         prods.forEach((x, i) => {
-          if (!x.id || !x.price || x.price < p.minPrice * 0.7 || x.price > p.maxPrice) return;
+          if (!x.id || !x.price || x.price < lim.minPrice * 0.7 || x.price > lim.maxPrice) return;
           items.push({ sku: x.id, name: x.name, brand: x.brand, seller: x.supplier, category: `${leaf.group} · ${leaf.name}`, rank: (n - 1) * 100 + i + 1, qty: x.qty, price: x.price });
         });
       });
@@ -239,13 +248,73 @@ async function wbList(task: AgentTask, page: Page, p: P, pace: Pacer): Promise<s
 // ─── Цены: WB по страницам каталога, Ozon по одной ──────────────────────────
 
 /** Цены WB: те же страницы каталога (первые pagesPerLeaf), разделы по кругу — сервер помнит, какие пройдены. */
+/**
+ * Конкретный товар WB: открыть его страницу и взять ответ карточки, который получает САМА страница
+ * (свои запросы к витрине WB не шлём — см. wbBrowse). Ответа нет — цена с экрана.
+ */
+async function wbCard(page: Page, sku: string, pace: Pacer): Promise<{ sku: string; price: number | null; qty: number | null; inStock: boolean; name?: string; brand?: string; seller?: string } | null> {
+  let card: any = null, status = 0;
+  const on = (r: any) => {
+    const u = r.url();
+    if (!/card/.test(u) || !/detail/.test(u) || !u.includes(sku)) return;
+    void (async () => {
+      let j: any = null;
+      try { j = await r.json(); } catch (e) { j = null; /* пустое тело — отказ витрины, его видно по статусу */ }
+      const ps: any[] = (j && (j.products || (j.data && j.data.products))) || [];
+      const x = ps.find(q => String(q.id) === sku);
+      status = r.status();
+      if (x) card = x;
+    })();
+  };
+  page.on('response', on);
+  try {
+    await open(page, `https://www.wildberries.ru/catalog/${sku}/detail.aspx`);
+    await pace.next();
+    for (let i = 0; i < 20 && !card; i++) await sleep(500);
+    if (status === 429 || status === 403) throw new Stop('limited', `витрина WB: «слишком часто» (${status})`);
+    if (card) {
+      const sz = (card.sizes || []).find((z: any) => z.price) || {};
+      const price = sz.price ? Math.round(sz.price.product / 100) : null;
+      const qty = card.totalQuantity ?? null;
+      return { sku, price, qty, inStock: !!price && (qty ?? 1) > 0, name: card.name, brand: card.brand, seller: card.supplier };
+    }
+    // Запасной путь — цена на экране (как видит покупатель).
+    const txt = await page.evaluate(`(() => { const e = document.querySelector('ins.price-block__final-price, .price-block__final-price, [class*="priceBlockFinalPrice"], [class*="final-price"]'); return e ? e.textContent : ''; })()`).catch(() => '') as string;
+    const n = Number(String(txt).replace(/[^\d]/g, ''));
+    if (n > 0) return { sku, price: n, qty: null, inStock: true };
+    if (/нет в наличии|товар закончился|распродан/i.test(await bodyText(page))) return { sku, price: null, qty: 0, inStock: false };
+    return null;
+  } finally { page.off('response', on); }
+}
+
 async function wbPrices(task: AgentTask, page: Page, p: P, pace: Pacer): Promise<string> {
   await open(page, 'https://www.wildberries.ru/');
+  // Сначала конкретные товары (их мало, по странице на товар).
+  let watched = 0;
+  const wp: any[] = [];
+  try {
+    for (const sku of p.watchSkus ?? []) {
+      if (!pace.canGo) break;
+      const r = await wbCard(page, sku, pace);
+      if (r) { wp.push(r); watched++; } else await api.log(task.id, 'warn', `WB ${sku}: цена на странице товара не найдена`);
+    }
+  } catch (e) {
+    if (e instanceof Stop && e.kind === 'limited') await api.dealsIngest({ marketplace: 'wb', mode: 'prices', prices: wp, requests: pace.take(), rateLimited: true });
+    throw e;
+  }
+  let deals = 0;
+  if (wp.length || (p.watchSkus ?? []).length) {
+    const r = await api.dealsIngest({ marketplace: 'wb', mode: 'prices', prices: wp, requests: pace.take() });
+    if (!r) throw new Error('дашборд не принял цены WB');
+    deals += r.deals;
+  }
+  if (!(p.wbPaths ?? []).length) return `WB: конкретных товаров проверено ${watched}, скидок ${deals}`;
+  if (wp.length) await open(page, 'https://www.wildberries.ru/');
   const { leaves } = await wbLeaves(page, p.wbPaths ?? []);
   if (!leaves.length) throw new Error('в меню WB не найдены разделы выбранных категорий');
   const done = new Set(p.doneKeys ?? []);
   const left = leaves.filter(l => !done.has(l.key));
-  let checked = 0, deals = 0, passed = 0;
+  let checked = 0, passed = 0;
   for (const leaf of (left.length ? left : leaves)) {
     if (!pace.canGo) break;
     const prices: any[] = [];
@@ -265,7 +334,7 @@ async function wbPrices(task: AgentTask, page: Page, p: P, pace: Pacer): Promise
     const st = await api.progress(task.id, stage(1, `WB: разделов ${passed}, цен товаров из списка ${checked}`, { items_done: passed, items_total: left.length || leaves.length }));
     if (st === 'cancelled') throw new Stop('cancelled', 'отменено');
   }
-  return `WB: разделов ${passed}, проверено цен ${checked} (${p.tier === 'hot' ? 'горячий список' : 'остальные'}), скидок ${deals}`;
+  return `WB: ${watched ? `конкретных товаров ${watched}, ` : ''}разделов ${passed}, проверено цен ${checked} (${p.tier === 'hot' ? 'горячий список' : 'остальные'}), скидок ${deals}`;
 }
 
 async function ozonPrices(task: AgentTask, page: Page, p: P, pace: Pacer): Promise<string> {

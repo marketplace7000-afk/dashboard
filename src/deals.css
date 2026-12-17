@@ -1,29 +1,66 @@
-/* Раздел «Скидки» (17.12.2026): префикс .dl- */
-.dl { display: flex; flex-direction: column; gap: 16px; }
-.dl-h { margin: 4px 0 12px; font-size: var(--sa-h2); font-weight: 600; }
+/* Раздел «Скидки» (17.12.2026, плитки 18.12.2026): префикс .dl- */
+.dl { display: flex; flex-direction: column; gap: 16px; width: 100%; max-width: 1240px; margin: 0 auto; }
+.dl-h { margin: 0; font-size: var(--sa-h2); font-weight: 600; }
+.dl-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px 24px; }
+.dl-switches { display: flex; flex-wrap: wrap; gap: 10px 22px; font-size: var(--sa-body); }
+.dl-sub { margin: 26px 0 12px; font-size: var(--sa-em); font-weight: 600; }
+.dl-sub .muted { font-size: var(--sa-cap); font-weight: 400; }
 .dl-state { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; margin-bottom: 14px; font-size: var(--sa-body); }
 .dl-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: 14px; }
-.dl-mp { min-width: 0; overflow-wrap: anywhere; display: flex; flex-direction: column; gap: 6px; padding: 12px 14px; border: 1px solid var(--border); border-radius: var(--sa-r-s); font-size: var(--sa-body); font-variant-numeric: tabular-nums; }
+.dl-mp { min-width: 0; overflow-wrap: anywhere; display: flex; flex-direction: column; gap: 6px; padding: 14px 16px; background: var(--bg-2); border: 1px solid var(--border); border-radius: var(--sa-r-m); font-size: var(--sa-body); font-variant-numeric: tabular-nums; }
 .dl-mp-h { font-weight: 600; font-size: var(--sa-em); display: flex; gap: 8px; align-items: center; }
 .dl-line { margin-top: 12px; font-size: var(--sa-body); }
 .dl-warn { color: var(--warn); }
-.dl-row { display: flex; flex-wrap: wrap; align-items: center; gap: 14px 20px; margin: 10px 0; font-size: var(--sa-body); }
-.dl-row label { display: inline-flex; align-items: center; gap: 8px; }
+.dl-check { display: inline-flex; align-items: center; gap: 8px; cursor: pointer; }
 .dl-check input { width: 18px; height: 18px; }
-.dl-num { width: 120px; font: inherit; padding: 6px 8px; border: 1px solid var(--border); border-radius: var(--sa-r-s); font-variant-numeric: tabular-nums; }
-.dl-cat { border: 1px solid var(--border); border-radius: var(--sa-r-s); padding: 12px 14px; margin-bottom: 12px; display: flex; flex-direction: column; gap: 10px; min-width: 0; }
-.dl-cat-h { display: flex; gap: 10px; align-items: center; justify-content: space-between; flex-wrap: wrap; }
-.dl-name { font: inherit; font-size: var(--sa-em); font-weight: 600; padding: 6px 8px; border: 1px solid var(--border); border-radius: var(--sa-r-s); min-width: 0; flex: 1 1 260px; }
-.dl-field { display: flex; flex-direction: column; gap: 6px; font-size: var(--sa-cap); color: var(--muted); }
-.dl-field input { font: inherit; font-size: var(--sa-body); color: var(--text); padding: 6px 8px; border: 1px solid var(--border); border-radius: var(--sa-r-s); min-width: 0; }
-.dl-chips { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; color: var(--text); }
-.dl-chips input { flex: 1 1 260px; }
-.dl-chip { display: inline-flex; align-items: center; gap: 6px; font-size: var(--sa-small); overflow-wrap: anywhere; }
+
+/* Плитки: категории и конкретные товары */
+.dl-tiles { display: grid; grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); gap: 16px; align-items: stretch; }
+.dl-tile { min-width: 0; overflow-wrap: anywhere; display: flex; flex-direction: column; gap: 14px; padding: 16px; background: var(--bg-2); border: 1px solid var(--border); border-radius: var(--sa-r-m); }
+.dl-tile-h { display: flex; gap: 8px; align-items: flex-start; justify-content: space-between; }
+.dl-name { font: inherit; font-size: var(--sa-em); font-weight: 600; padding: 4px 8px; margin-left: -8px; border: 1px solid transparent; border-radius: var(--sa-r-s); background: transparent; min-width: 0; flex: 1 1 auto; color: var(--text); }
+.dl-name:hover, .dl-name:focus { border-color: var(--border); background: var(--bg); outline: none; }
+.dl-icon { flex: none; border: 0; background: none; color: var(--muted); cursor: pointer; padding: 6px; border-radius: var(--sa-r-s); display: inline-flex; }
+.dl-icon:hover { color: var(--bad); background: var(--bg-3); }
+.dl-add { align-items: center; justify-content: center; gap: 8px; min-height: 160px; background: transparent; border: 2px dashed var(--border); color: var(--muted); font: inherit; font-size: var(--sa-body); cursor: pointer; }
+.dl-add:hover { border-color: var(--accent); color: var(--accent); background: var(--accent-soft); }
+
+/* Поля: короткие, в две колонки */
+.dl-limits { display: grid; grid-template-columns: 1fr 1fr; gap: 10px 12px; }
+.dl-nf { display: flex; flex-direction: column; gap: 4px; min-width: 0; font-size: var(--sa-small); color: var(--muted); }
+.dl-nf-in { display: flex; align-items: center; background: var(--bg); border: 1px solid var(--border); border-radius: var(--sa-r-s); }
+.dl-nf-in:focus-within { border-color: var(--accent); }
+.dl-nf-in input { flex: 1 1 auto; width: 100%; min-width: 0; border: 0; background: none; font: inherit; font-size: var(--sa-cap); color: var(--text); padding: 6px 8px; font-variant-numeric: tabular-nums; outline: none; }
+.dl-nf-in i { flex: none; white-space: nowrap; font-style: normal; padding: 0 10px 0 2px; color: var(--muted); }
+.dl-nf > input, .dl-nf select { font: inherit; font-size: var(--sa-cap); color: var(--text); padding: 6px 8px; background: var(--bg); border: 1px solid var(--border); border-radius: var(--sa-r-s); min-width: 0; }
+.dl-field { display: flex; flex-direction: column; gap: 6px; font-size: var(--sa-small); color: var(--muted); min-width: 0; }
+.dl-field > input, .dl-field input { font: inherit; font-size: var(--sa-cap); color: var(--text); padding: 6px 8px; background: var(--bg); border: 1px solid var(--border); border-radius: var(--sa-r-s); min-width: 0; width: 100%; box-sizing: border-box; }
+.dl-chips { display: flex; flex-wrap: wrap; gap: 6px; color: var(--text); }
+.dl-chips:empty { display: none; }
+.dl-chip { display: inline-flex; align-items: center; gap: 6px; font-size: var(--sa-small); overflow-wrap: anywhere; background: var(--bg); border: 1px solid var(--border); }
 .dl-x { border: 0; background: none; cursor: pointer; padding: 0; display: inline-flex; color: inherit; }
+
+/* Конкретные товары */
+.dl-wadd { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 12px; padding: 16px; margin-bottom: 16px; background: var(--bg-2); border: 1px solid var(--border); border-radius: var(--sa-r-m); }
+.dl-wadd .dl-nf { width: 170px; }
+.dl-wadd .dl-wref { width: auto; flex: 1 1 300px; max-width: 440px; }
+.dl-wmsg { flex-basis: 100%; font-size: var(--sa-small); }
+.dl-wname { min-width: 0; font-size: var(--sa-body); font-weight: 600; }
+.dl-wname .muted { font-size: var(--sa-small); font-weight: 400; }
+.dl-wstate { font-size: var(--sa-cap); font-variant-numeric: tabular-nums; }
+
+/* Сохранить — прилипает к низу, пока есть изменения */
+.dl-savebar { position: sticky; bottom: 12px; z-index: 5; display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 12px; padding: 12px 16px; background: var(--bg); border: 1px solid var(--accent); border-radius: var(--sa-r-m); box-shadow: 0 6px 24px rgba(16, 24, 40, .12); font-size: var(--sa-cap); }
+.dl-savebar > span { margin-right: auto; }
+.dl-saved { font-size: var(--sa-cap); color: var(--good); }
+
 .dl-scroll { overflow-x: auto; }
 .dl-table { width: 100%; border-collapse: collapse; font-size: var(--sa-body); font-variant-numeric: tabular-nums; }
 .dl-table th, .dl-table td { text-align: left; padding: 8px 10px; border-bottom: 1px solid var(--border); vertical-align: top; }
 .dl-table th { font-size: var(--sa-cap); color: var(--muted); font-weight: 500; }
-@media (max-width: 700px) { .dl-num { width: 100px; } }
 .dl-finds td:not(:nth-child(3)), .dl-runs td:first-child { white-space: nowrap; }
 .dl-finds td:nth-child(3) { min-width: 260px; }
+@media (max-width: 700px) {
+  .dl-tiles { grid-template-columns: 1fr; }
+  .dl-wadd .dl-nf, .dl-wadd .dl-wref { width: 100%; max-width: none; flex: 1 1 100%; }
+}

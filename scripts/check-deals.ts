@@ -11,7 +11,7 @@ delete process.env.DEALS_BOT_TOKEN;
 
 import {
   DEFAULT_DEALS_CONFIG as C, usualPrice, judgeDeal, mayRealert, wbSoldWeekFromStock, pickHot, inWindow, isQuietTime,
-  minutesLeftInWindow, mergeDealsConfig, dealCaption, type DayPrice,
+  minutesLeftInWindow, mergeDealsConfig, dealCaption, parseProductRef, limitsFor, looseLimits, judgeWatch, type DayPrice,
 } from '../shared/deals';
 
 let failed = 0;
@@ -71,6 +71,19 @@ check('битые настройки → умолчания', mergeDealsConfig({
 const cap = dealCaption({ mp: 'ozon', name: 'Смеситель <A&B>', url: 'https://www.ozon.ru/product/1/', price: 6500, usual: 10_000, min30: 9800, pct: 35, soldWeek: 12, usualSource: 'history', at: now });
 check('подпись: проценты, было/сейчас, экранирование, ссылка', cap.includes('−35 %') && cap.includes('10 000 ₽') && cap.includes('6 500 ₽') && cap.includes('&lt;A&amp;B&gt;') && cap.includes('href="https://www.ozon.ru/product/1/"') && cap.length <= 1024, cap);
 
+// 18.12: свои условия у категорий, конкретные товары
+check('ссылки на товар: WB, Ozon, артикул', JSON.stringify([
+  parseProductRef('https://www.wildberries.ru/catalog/123456789/detail.aspx?size=1'), parseProductRef('https://www.ozon.ru/product/drel-makita-1234567890/?at=x'),
+  parseProductRef('123456', 'ozon'), parseProductRef('https://example.com/1'),
+]) === JSON.stringify([{ mp: 'wb', sku: '123456789' }, { mp: 'ozon', sku: '1234567890' }, { mp: 'ozon', sku: '123456' }, null]));
+const old = mergeDealsConfig({ minDiscountPct: 40, minPrice: 1000, categories: [{ name: 'Э', wbPath: ['Для ремонта', 'Электрика'], ozonBranches: [] }] });
+check('старые категории без своих условий берут прежние общие', old.categories[0].minDiscountPct === 40 && old.categories[0].minPrice === 1000 && old.categories[0].maxPrice === C.maxPrice);
+const two = mergeDealsConfig({ categories: [{ name: 'А', wbPath: [], ozonBranches: ['x > y'], minDiscountPct: 50, minPrice: 100, maxPrice: 900, minSoldWeek: 1 }, { name: 'Б', wbPath: [], ozonBranches: ['x > z'], minDiscountPct: 20, minPrice: 5000, maxPrice: 90_000, minSoldWeek: 10 }] });
+check('условия по категории товара', limitsFor(two, 'А · раздел').minDiscountPct === 50 && limitsFor(two, 'Б').minPrice === 5000 && limitsFor(two, 'нет такой').minDiscountPct === C.minDiscountPct);
+check('широкие рамки по всем категориям', JSON.stringify(looseLimits(two)) === JSON.stringify({ minDiscountPct: 20, minPrice: 100, maxPrice: 90_000, minSoldWeek: 1 }));
+check('товар без условий не сохраняется', mergeDealsConfig({ watch: [{ mp: 'wb', sku: '123456', targetPrice: null, minDiscountPct: null }] }).watch.length === 0);
+check('цель по цене: без истории тоже срабатывает', judgeWatch(4900, [], '2026-12-17', { targetPrice: 5000, minDiscountPct: null }).deal && !judgeWatch(5100, [], '2026-12-17', { targetPrice: 5000, minDiscountPct: null }).deal);
+
 // Сквозной проход на временной базе
 (async () => {
   const deals = await import('../api/_lib/deals');
@@ -93,6 +106,10 @@ check('подпись: проценты, было/сейчас, экраниро
   check('ночной кусок обрезан до расписания другого агента (10 мин → 9)', capped?.maxMs === 9 * 60_000, capped?.maxMs);
   const first = await deals.planDealTask(msk('2026-12-17T13:30:00'));
   check('списка WB ещё нет — первый сбор и днём, кусок 4 мин', first?.mode === 'list' && first.marketplace === 'wb' && first.maxMs === 4 * 60_000, first);
+  // 17.12: список WB собрался пустым — днём должен идти Ozon, а не простой (было: WB «побеждал» и всё стояло).
+  await deals.ingestDeals({ marketplace: 'wb', mode: 'list', items: [], doneKeys: ['/a'], totalKeys: 1, requests: 1 }, msk('2026-12-17T13:30:20'));
+  const wbEmpty = await deals.planDealTask(msk('2026-12-17T13:30:40'));
+  check('список WB пуст — днём выдаётся Ozon, а не ничего', wbEmpty?.marketplace === 'ozon' && wbEmpty.mode === 'prices', wbEmpty ?? deals.lastIdleWhy);
   await deals.ingestDeals({ marketplace: 'wb', mode: 'list', items: [{ sku: '222', name: 'Розетка', rank: 1, qty: 50, price: 3000 }], doneKeys: ['/a'], totalKeys: 1, requests: 2 }, msk('2026-12-17T13:31:00'));
   const day = await deals.planDealTask(msk('2026-12-17T13:32:00'));
   deals.saveDealsConfig({ mpEnabled: { wb: false, ozon: true } }, msk('2026-12-17T13:33:00'));
@@ -104,6 +121,18 @@ check('подпись: проценты, было/сейчас, экраниро
   const next = await deals.planDealTask(msk('2026-12-17T13:36:00'));
   check('WB: через 1 мин после куска — не сразу снова WB', !next || next.marketplace !== 'wb', next);
   deals.saveDealsConfig({ mpEnabled: { wb: true, ozon: true } }, msk('2026-12-17T13:30:00'));
+  // 18.12: конкретный товар — сообщение по цели «цена не выше», без истории и продаж.
+  deals.saveDealsConfig({ watch: [{ mp: 'ozon', sku: '5550001', title: 'Дрель', targetPrice: 5000, minDiscountPct: null }, { mp: 'wb', sku: '7770001', title: '', targetPrice: null, minDiscountPct: 20 }] }, msk('2026-12-17T14:00:00'));
+  const w1 = await deals.ingestDeals({ marketplace: 'ozon', mode: 'prices', prices: [{ sku: '5550001', price: 5200, inStock: true }], requests: 1 }, msk('2026-12-17T14:05:00'));
+  const w2 = await deals.ingestDeals({ marketplace: 'ozon', mode: 'prices', prices: [{ sku: '5550001', price: 4900, inStock: true }], requests: 1 }, msk('2026-12-17T14:10:00'));
+  check('конкретный товар: 5 200 ₽ при цели 5 000 — молчим, 4 900 — сообщение', w1.deals === 0 && w2.deals === 1, { w1, w2 });
+  const ws = deals.watchState();
+  check('конкретный товар: последняя цена видна в разделе', ws.find(x => x.sku === '5550001')?.lastPrice === 4900, ws);
+  await deals.ingestDeals({ marketplace: 'wb', mode: 'list', items: [], doneKeys: ['/a'], totalKeys: 1, requests: 1 }, msk('2026-12-17T14:20:00'));
+  const wbW = await deals.planDealTask(msk('2026-12-17T14:30:00'));
+  check('WB: конкретный товар попадает в кусок проверки цен', wbW?.marketplace === 'wb' && wbW.mode === 'prices' && (wbW.watchSkus ?? []).includes('7770001'), wbW);
+  deals.saveDealsConfig({ watch: [] }, msk('2026-12-17T14:40:00'));
+  check('убрали из «Конкретных товаров» — товар ушёл из слежки', !deals.watchState().length);
   console.log(failed ? `\n✗ ошибок: ${failed}` : '\n✓ «Скидки»: все проверки прошли');
   process.exit(failed ? 1 : 0);
 })().catch(e => { console.error(e); process.exit(1); });

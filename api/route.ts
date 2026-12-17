@@ -251,6 +251,12 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
     return handleAgentsPanel(req, res, rest);
   }
 
+  // ─── /api/deals/* — «Скидки» (17.12.2026, только владелец): категории, площадки, состояние агента, находки.
+  if (section === 'deals') {
+    const { handleDeals } = await import('./_lib/dealsHttp');
+    return handleDeals(req, res, rest);
+  }
+
   // ─── /api/timeslots/* — «Таймслоты» (05.12.2026): задания ловцу слотов поставки (api/_lib/timeslots.ts).
   // Доступ — галочка раздела «Таймслоты» (permissions.ts), и чтение, и запись.
   if (section === 'timeslots') {

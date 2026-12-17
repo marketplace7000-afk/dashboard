@@ -13,7 +13,7 @@
  * Новый фоновый агент: тип в BACKGROUND_TASK_TYPES (shared/agents.ts) + строка в PLANNERS ниже.
  */
 import { BACKGROUND_TASK_TYPES, BACKGROUND_PRIORITY, type AgentTask, type AgentTaskType } from '../../shared/agents';
-import { busyReason, hasActive, createTask, claimTask, activePauses } from './agentQueue';
+import { busyReason, hasActive, createTask, claimTask, activePauses, msUntilNextSchedule } from './agentQueue';
 
 type Planner = () => Promise<{ params: Record<string, unknown>; yieldMin: number } | null>;
 
@@ -21,11 +21,14 @@ const PLANNERS: Partial<Record<AgentTaskType, Planner>> = {
   deal_watch: async () => {
     const m = await import('./deals');
     const cfg = m.getDealsConfig();
-    const busy = busyReason(cfg.yieldBeforeScheduleMin * 60_000, BACKGROUND_TASK_TYPES);
+    // Расписания других агентов читаем каждый раз заново: кусок обрезается так, чтобы закончиться
+    // за минуту до ближайшего из них (окна «Скидок» сдвигаются сами при новых агентах).
+    const busy = busyReason(60_000, BACKGROUND_TASK_TYPES);
     if (busy) { m.setIdleWhy(busy); return null; }
-    const p = await m.planDealTask();
+    const p = await m.planDealTask(Date.now(), { untilNextScheduleMs: msUntilNextSchedule() });
     // Площадка на общей паузе (капча у любого агента) — этот кусок не выдаём, claimTask его всё равно пропустит.
-    if (p && activePauses().some(x => x.marketplace === p.marketplace)) { m.setIdleWhy(`площадка ${p.marketplace} на паузе`); return null; }
+    const pause = p ? activePauses().find(x => x.marketplace === p.marketplace) : null;
+    if (p && pause) { m.setIdleWhy(`площадка ${p.marketplace === 'wb' ? 'WB' : 'Ozon'} на паузе (${pause.reason === 'captcha' ? 'проверка «я не робот» — нужен человек' : pause.reason})`); void m.noticePause(p.marketplace, pause.reason); return null; }
     return p ? { params: p as unknown as Record<string, unknown>, yieldMin: cfg.yieldBeforeScheduleMin } : null;
   },
 };

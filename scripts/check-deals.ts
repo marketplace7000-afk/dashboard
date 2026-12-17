@@ -61,9 +61,10 @@ check('горячий: больше продаж, в рамках цены', hot
 // Окна времени (диспетчер API)
 check('ночное окно 23:30–04:15 через полночь', inWindow(C.listWindow, msk('2026-12-17T23:45:00')) && inWindow(C.listWindow, msk('2026-12-18T04:00:00')) && !inWindow(C.listWindow, msk('2026-12-18T04:20:00')));
 check('до конца ночного окна', minutesLeftInWindow(C.listWindow, msk('2026-12-18T04:00:00')) === 15);
-check('отзывы Ozon в :18–:23 — тишина', !!isQuietTime(C, msk('2026-12-17T10:20:00')) && !isQuietTime(C, msk('2026-12-17T10:30:00')));
-check('быстрые «Конкуренты» 11:10–11:37 — тишина', !!isQuietTime(C, msk('2026-12-17T11:30:00')));
-check('«Сезонность» 16-го 09:20–10:20 — тишина', !!isQuietTime(C, msk('2026-12-16T09:40:00')) && !isQuietTime(C, msk('2026-12-17T09:40:00')));
+check('по умолчанию ручных «тихих» окон нет (окна других агентов — из их расписаний)', !isQuietTime(C, msk('2026-12-17T11:30:00')) && !isQuietTime(C, msk('2026-12-17T10:20:00')));
+const Q = mergeDealsConfig({ quietWindows: ['11:10-11:37'], quietHourly: { fromMin: 18, toMin: 23, hours: [7, 23] }, quietMonthDays: { days: [16], window: '09:20-10:20' } });
+check('ручные окна, если заданы, работают', !!isQuietTime(Q, msk('2026-12-17T11:30:00')) && !!isQuietTime(Q, msk('2026-12-17T10:20:00')) && !!isQuietTime(Q, msk('2026-12-16T09:40:00')) && !isQuietTime(Q, msk('2026-12-17T09:40:00')));
+check('старые категории (wbMenu, ветки без раздела) читаются', (() => { const c = mergeDealsConfig({ categories: [{ name: 'Э', wbMenu: 'Электрика', ozonBranches: ['Электрика'] }] }).categories[0]; return c.wbPath.join('>') === 'Для ремонта>Электрика' && c.ozonBranches[0] === 'Строительство и ремонт > Электрика'; })());
 check('битые настройки → умолчания', mergeDealsConfig({ minDiscountPct: 'x', dayWindow: 'утро' }).minDiscountPct === 30 && mergeDealsConfig({ dayWindow: 'утро' }).dayWindow === C.dayWindow);
 
 // Подпись
@@ -86,12 +87,17 @@ check('подпись: проценты, было/сейчас, экраниро
   check('бюджет часа учтён', st.ozon.budgetLeftThisHour === C.budgetPerHour.ozon - 3, st.ozon);
   const night = await deals.planDealTask(msk('2026-12-17T23:40:00'));
   check('ночью планировщик выдаёт сбор списка', night?.mode === 'list', night);
-  const quiet = await deals.planDealTask(msk('2026-12-17T11:20:00'));
-  check('в окно «Конкурентов» — ничего', quiet === null && /окно/.test(deals.lastIdleWhy), deals.lastIdleWhy);
+  const soon = await deals.planDealTask(msk('2026-12-17T11:20:00'), { untilNextScheduleMs: 90_000 });
+  check('до задания другого агента меньше 2 мин — ничего', soon === null && /другого агента/.test(deals.lastIdleWhy), deals.lastIdleWhy);
+  const capped = await deals.planDealTask(msk('2026-12-17T23:40:00'), { untilNextScheduleMs: 10 * 60_000 });
+  check('ночной кусок обрезан до расписания другого агента (10 мин → 9)', capped?.maxMs === 9 * 60_000, capped?.maxMs);
   const first = await deals.planDealTask(msk('2026-12-17T13:30:00'));
   check('списка WB ещё нет — первый сбор и днём, кусок 4 мин', first?.mode === 'list' && first.marketplace === 'wb' && first.maxMs === 4 * 60_000, first);
   await deals.ingestDeals({ marketplace: 'wb', mode: 'list', items: [{ sku: '222', name: 'Розетка', rank: 1, qty: 50, price: 3000 }], doneKeys: ['/a'], totalKeys: 1, requests: 2 }, msk('2026-12-17T13:31:00'));
   const day = await deals.planDealTask(msk('2026-12-17T13:32:00'));
+  deals.saveDealsConfig({ mpEnabled: { wb: false, ozon: true } }, msk('2026-12-17T13:33:00'));
+  const offWb = await deals.planDealTask(msk('2026-12-17T13:34:00'));
+  check('WB выключен в разделе — кусков WB нет', offWb === null || offWb.marketplace === 'ozon', offWb);
   check('днём — проверка цен горячего списка, кусок 4 мин', day?.mode === 'prices' && day.tier === 'hot' && (day.skus?.includes('111') || day.skus?.includes('222')) === true && day.maxMs === 4 * 60_000, day);
   console.log(failed ? `\n✗ ошибок: ${failed}` : '\n✓ «Скидки»: все проверки прошли');
   process.exit(failed ? 1 : 0);

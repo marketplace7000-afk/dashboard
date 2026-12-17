@@ -1,0 +1,29 @@
+/* Раздел «Скидки» (17.12.2026): префикс .dl- */
+.dl { display: flex; flex-direction: column; gap: 16px; }
+.dl-h { margin: 4px 0 12px; font-size: var(--sa-h2); font-weight: 600; }
+.dl-state { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; margin-bottom: 14px; font-size: var(--sa-body); }
+.dl-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: 14px; }
+.dl-mp { min-width: 0; overflow-wrap: anywhere; display: flex; flex-direction: column; gap: 6px; padding: 12px 14px; border: 1px solid var(--border); border-radius: var(--sa-r-s); font-size: var(--sa-body); font-variant-numeric: tabular-nums; }
+.dl-mp-h { font-weight: 600; font-size: var(--sa-em); display: flex; gap: 8px; align-items: center; }
+.dl-line { margin-top: 12px; font-size: var(--sa-body); }
+.dl-warn { color: var(--warn); }
+.dl-row { display: flex; flex-wrap: wrap; align-items: center; gap: 14px 20px; margin: 10px 0; font-size: var(--sa-body); }
+.dl-row label { display: inline-flex; align-items: center; gap: 8px; }
+.dl-check input { width: 18px; height: 18px; }
+.dl-num { width: 120px; font: inherit; padding: 6px 8px; border: 1px solid var(--border); border-radius: var(--sa-r-s); font-variant-numeric: tabular-nums; }
+.dl-cat { border: 1px solid var(--border); border-radius: var(--sa-r-s); padding: 12px 14px; margin-bottom: 12px; display: flex; flex-direction: column; gap: 10px; min-width: 0; }
+.dl-cat-h { display: flex; gap: 10px; align-items: center; justify-content: space-between; flex-wrap: wrap; }
+.dl-name { font: inherit; font-size: var(--sa-em); font-weight: 600; padding: 6px 8px; border: 1px solid var(--border); border-radius: var(--sa-r-s); min-width: 0; flex: 1 1 260px; }
+.dl-field { display: flex; flex-direction: column; gap: 6px; font-size: var(--sa-cap); color: var(--muted); }
+.dl-field input { font: inherit; font-size: var(--sa-body); color: var(--text); padding: 6px 8px; border: 1px solid var(--border); border-radius: var(--sa-r-s); min-width: 0; }
+.dl-chips { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; color: var(--text); }
+.dl-chips input { flex: 1 1 260px; }
+.dl-chip { display: inline-flex; align-items: center; gap: 6px; font-size: var(--sa-small); overflow-wrap: anywhere; }
+.dl-x { border: 0; background: none; cursor: pointer; padding: 0; display: inline-flex; color: inherit; }
+.dl-scroll { overflow-x: auto; }
+.dl-table { width: 100%; border-collapse: collapse; font-size: var(--sa-body); font-variant-numeric: tabular-nums; }
+.dl-table th, .dl-table td { text-align: left; padding: 8px 10px; border-bottom: 1px solid var(--border); vertical-align: top; }
+.dl-table th { font-size: var(--sa-cap); color: var(--muted); font-weight: 500; }
+@media (max-width: 700px) { .dl-num { width: 100px; } }
+.dl-finds td:not(:nth-child(3)), .dl-runs td:first-child { white-space: nowrap; }
+.dl-finds td:nth-child(3) { min-width: 260px; }

@@ -23,7 +23,7 @@ const OZ_PAGE = 'https://seller.ozon.ru/app/analytics/what-to-sell/ozon-bestsell
 
 type P = {
   marketplace: 'wb' | 'ozon'; mode: 'list' | 'prices'; tier?: 'hot' | 'warm'; skus?: string[];
-  ozonTypes?: { group: string; typeId: string }[]; wbMenus?: { group: string; menu: string }[]; doneKeys?: string[];
+  ozonTypes?: { group: string; typeId: string }[]; wbPaths?: { group: string; path: string[] }[]; doneKeys?: string[];
   company_id?: string; minPrice: number; maxPrice: number; minSoldWeek: number;
   budget: number; maxMs: number; pauseMs: [number, number]; series?: number; seriesPauseMs?: number;
 };
@@ -131,14 +131,22 @@ async function ozonList(task: AgentTask, page: Page, p: P, pace: Pacer): Promise
 
 type Leaf = { key: string; group: string; name: string; url: string };
 
-async function wbLeaves(page: Page, menus: { group: string; menu: string }[]): Promise<Leaf[]> {
+/** Листья меню витрины WB под выбранными путями («Для ремонта > Электрика» → все её подразделы). */
+async function wbLeaves(page: Page, paths: { group: string; path: string[] }[]): Promise<{ leaves: Leaf[]; missing: string[] }> {
   const menu = await page.evaluate(`(async () => { const r = await fetch('https://static-basket-01.wbbasket.ru/vol0/data/main-menu-ru-ru-v3.json'); return r.ok ? r.json() : null; })()`) as any[] | null;
   if (!Array.isArray(menu)) throw new Error('меню WB не прочитано');
-  const top = menu.find(x => x?.name === 'Для ремонта');
-  const out: Leaf[] = [];
-  const walk = (n: any, group: string) => { if (n?.childs?.length) n.childs.forEach((c: any) => walk(c, group)); else if (n?.url) out.push({ key: String(n.url), group, name: String(n.name), url: String(n.url) }); };
-  for (const m of menus) { const node = top?.childs?.find((c: any) => c?.name === m.menu); if (node) walk(node, m.group); }
-  return out;
+  const out: Leaf[] = [], missing: string[] = [];
+  const seen = new Set<string>();
+  const walk = (n: any, group: string) => {
+    if (n?.childs?.length) n.childs.forEach((c: any) => walk(c, group));
+    else if (n?.url && !seen.has(String(n.url))) { seen.add(String(n.url)); out.push({ key: String(n.url), group, name: String(n.name), url: String(n.url) }); }
+  };
+  for (const m of paths) {
+    let level: any[] = menu, node: any = null;
+    for (const name of m.path) { node = level.find((c: any) => c?.name === name); if (!node) break; level = node.childs ?? []; }
+    if (node) walk(node, m.group); else missing.push(m.path.join(' > '));
+  }
+  return { leaves: out, missing };
 }
 
 /** Открыть раздел каталога и взять его запрос списка товаров (адрес и заголовки — только в памяти). */
@@ -174,8 +182,9 @@ const withParam = (url: string, k: string, v: string) => { const u = new URL(url
 
 async function wbList(task: AgentTask, page: Page, p: P, pace: Pacer): Promise<string> {
   await open(page, 'https://www.wildberries.ru/');
-  const leaves = await wbLeaves(page, p.wbMenus ?? []);
-  if (!leaves.length) throw new Error('в меню WB не найдены разделы категорий');
+  const { leaves, missing } = await wbLeaves(page, p.wbPaths ?? []);
+  for (const x of missing) await api.log(task.id, 'warn', `в меню WB нет раздела «${x}» — выберите его заново в «Скидках»`);
+  if (!leaves.length) throw new Error('в меню WB не найдены разделы выбранных категорий');
   const done = new Set(p.doneKeys ?? []);
   const left = leaves.filter(l => !done.has(l.key));
   let doneLeaves = leaves.length - left.length, kept = 0;

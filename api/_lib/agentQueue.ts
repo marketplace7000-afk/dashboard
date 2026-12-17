@@ -596,3 +596,15 @@ export function hasActive(type: AgentTaskType): boolean {
   const d = getDb();
   return !!d?.prepare(`SELECT 1 FROM agent_tasks WHERE type = ? AND status IN ('queued','claimed','running') LIMIT 1`).get(type);
 }
+
+/**
+ * Через сколько мс стартует ближайшее расписание любого агента (null — расписаний нет).
+ * «Скидки» обрезают свой кусок так, чтобы закончить до него: добавили нового агента или сдвинули
+ * расписание — окна «Скидок» сдвигаются сами, без правки их настроек (решение владельца 17.12.2026).
+ */
+export function msUntilNextSchedule(): number | null {
+  const d = getDb();
+  if (!d) return null;
+  const r = d.prepare('SELECT MIN(next_run_at) t FROM agent_schedules WHERE enabled = 1 AND next_run_at IS NOT NULL').get();
+  return r?.t != null ? Math.max(0, Number(r.t) - now()) : null;
+}

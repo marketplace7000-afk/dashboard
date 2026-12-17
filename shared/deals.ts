@@ -12,14 +12,19 @@
 
 export type DealMp = 'wb' | 'ozon';
 
-/** Группа категорий: имя как в меню WB + ветки дерева категорий Ozon (раздел «Строительство и ремонт»). */
-export type DealCategory = { name: string; wbMenu: string; ozonBranches: string[] };
+/**
+ * Категория поиска (выбирается в разделе «Скидки»): путь в меню витрины WB и ветки дерева категорий Ozon
+ * в виде «Раздел > Подраздел». Пустой путь WB / пустые ветки Ozon — на этой площадке категорию не ищем.
+ */
+export type DealCategory = { name: string; wbPath: string[]; ozonBranches: string[] };
 
 /** Окно времени по Москве «ЧЧ:ММ-ЧЧ:ММ» (может переходить через полночь). */
 export type TimeWindow = string;
 
 export type DealsConfig = {
   enabled: boolean;
+  /** На каких площадках искать. */
+  mpEnabled: Record<DealMp, boolean>;
   categories: DealCategory[];
   /** Скидка к обычной цене, %. */
   minDiscountPct: number;
@@ -41,12 +46,13 @@ export type DealsConfig = {
   dayWindow: TimeWindow;
   /** Ночной сбор списка «кто продаётся» (диспетчер API 17.12: 23:30–04:15, жёсткий конец до «Конкурентов» Ozon в 05:50). */
   listWindow: TimeWindow;
-  /** Окна, когда работают другие агенты Mac, — «Скидки» не начинают кусок. */
+  /**
+   * Дополнительные «тихие» окна вручную. Обычно пусто: окна других агентов сервер берёт сам из их
+   * расписаний и очереди (agentIdle.ts) — добавили агента или сдвинули расписание, «Скидки» сдвинутся сами.
+   */
   quietWindows: TimeWindow[];
-  /** Каждый час с from до to (часы) — минуты [fromMin, toMin): отзывы Ozon в :20. */
-  quietHourly: { fromMin: number; toMin: number; hours: [number, number] };
-  /** Числа месяца и окно («Сезонность» 1-го и 16-го с 09:25). */
-  quietMonthDays: { days: number[]; window: TimeWindow };
+  quietHourly: { fromMin: number; toMin: number; hours: [number, number] } | null;
+  quietMonthDays: { days: number[]; window: TimeWindow } | null;
   /**
    * Запросов в час (своя доля из общего предела на домашний адрес Mac, см. «Диспетчер API»):
    * днём — витрины, ночью — кабинет Ozon / каталог WB.
@@ -64,17 +70,15 @@ export type DealsConfig = {
 
 export const DEFAULT_DEALS_CONFIG: DealsConfig = {
   enabled: true,
+  mpEnabled: { wb: true, ozon: true },
   categories: [
-    { name: 'Отделочные материалы', wbMenu: 'Отделочные материалы',
-      ozonBranches: ['Плитка и керамогранит', 'Обои и покрытия', 'Стеновые панели', 'Напольные покрытия', 'Потолочные системы', 'Декор и лепнина'] },
-    { name: 'Сантехника', wbMenu: 'Сантехника',
-      ozonBranches: ['Сантехника', 'Арматура и аксессуары для сантехники', 'Смесители и душевые системы', 'Санфаянс и ванны',
-        'Души и душевые кабины', 'Водоснабжение и инженерная сантехника', 'Водоотведение и канализация'] },
-    { name: 'Строительные материалы', wbMenu: 'Стройматериалы',
-      ozonBranches: ['Строительные смеси', 'Строительные блоки', 'Изоляционные материалы', 'Кровля', 'Гипсокартон и листовые материалы',
-        'Древесно-плитные материалы', 'Пиломатериал', 'Металлопрокат и металлоконструкции', 'Труба, свая, профиль',
-        'Поликарбонат и оргстекло', 'Строительная химия', 'Клей бытовой и строительный', 'Конструкционные материалы', 'Ленты монтажные и клейкие'] },
-    { name: 'Электрика', wbMenu: 'Электрика', ozonBranches: ['Электрика', 'Электроустановочные изделия', 'Кабели и провод'] },
+    { name: 'Отделочные материалы', wbPath: ['Для ремонта', 'Отделочные материалы'],
+      ozonBranches: ['Строительство и ремонт > Плитка и керамогранит', 'Строительство и ремонт > Обои и покрытия', 'Строительство и ремонт > Стеновые панели', 'Строительство и ремонт > Напольные покрытия', 'Строительство и ремонт > Потолочные системы', 'Строительство и ремонт > Декор и лепнина'] },
+    { name: 'Сантехника', wbPath: ['Для ремонта', 'Сантехника'],
+      ozonBranches: ['Строительство и ремонт > Сантехника', 'Строительство и ремонт > Арматура и аксессуары для сантехники', 'Строительство и ремонт > Смесители и душевые системы', 'Строительство и ремонт > Санфаянс и ванны', 'Строительство и ремонт > Души и душевые кабины', 'Строительство и ремонт > Водоснабжение и инженерная сантехника', 'Строительство и ремонт > Водоотведение и канализация'] },
+    { name: 'Строительные материалы', wbPath: ['Для ремонта', 'Стройматериалы'],
+      ozonBranches: ['Строительство и ремонт > Строительные смеси', 'Строительство и ремонт > Строительные блоки', 'Строительство и ремонт > Изоляционные материалы', 'Строительство и ремонт > Кровля', 'Строительство и ремонт > Гипсокартон и листовые материалы', 'Строительство и ремонт > Древесно-плитные материалы', 'Строительство и ремонт > Пиломатериал', 'Строительство и ремонт > Металлопрокат и металлоконструкции', 'Строительство и ремонт > Труба, свая, профиль', 'Строительство и ремонт > Поликарбонат и оргстекло', 'Строительство и ремонт > Строительная химия', 'Строительство и ремонт > Клей бытовой и строительный', 'Строительство и ремонт > Конструкционные материалы', 'Строительство и ремонт > Ленты монтажные и клейкие'] },
+    { name: 'Электрика', wbPath: ['Для ремонта', 'Электрика'], ozonBranches: ['Строительство и ремонт > Электрика', 'Строительство и ремонт > Электроустановочные изделия', 'Строительство и ремонт > Кабели и провод'] },
   ],
   minDiscountPct: 30,
   minPrice: 2500,
@@ -88,9 +92,11 @@ export const DEFAULT_DEALS_CONFIG: DealsConfig = {
   warmPerDay: { wb: 3, ozon: 0 },
   dayWindow: '08:00-22:00',
   listWindow: '23:30-04:15',
-  quietWindows: ['04:15-06:15', '11:10-11:37', '12:57-13:05', '14:40-15:05', '16:40-17:05', '19:57-20:05'],
-  quietHourly: { fromMin: 18, toMin: 23, hours: [7, 23] },
-  quietMonthDays: { days: [1, 16], window: '09:20-10:20' },
+  // 17.12 (владелец): окна других агентов не прописываем руками — сервер читает их расписания сам.
+  // Остаётся только жёсткий конец ночного сбора до утренних заданий кабинета Ozon (listWindow).
+  quietWindows: [],
+  quietHourly: null,
+  quietMonthDays: null,
   budgetPerHour: { wb: 400, ozon: 600 },
   listBudgetPerHour: { wb: 600, ozon: 500 },
   listPauseMs: { wb: [1500, 2500], ozon: [5000, 6000] },
@@ -101,6 +107,17 @@ export const DEFAULT_DEALS_CONFIG: DealsConfig = {
 
 const isWindow = (v: unknown): v is TimeWindow => typeof v === 'string' && /^\d{1,2}:\d{2}-\d{1,2}:\d{2}$/.test(v);
 
+/** Категория из настроек: старый вид (wbMenu, ветки Ozon без раздела) приводится к новому. */
+export function normCategory(c: any): DealCategory | null {
+  const name = String(c?.name ?? '').trim().slice(0, 80);
+  if (!name) return null;
+  const wbPath = Array.isArray(c?.wbPath) ? c.wbPath.map((x: unknown) => String(x).trim()).filter(Boolean).slice(0, 4)
+    : c?.wbMenu ? ['Для ремонта', String(c.wbMenu)] : [];
+  const ozonBranches = (Array.isArray(c?.ozonBranches) ? c.ozonBranches : []).map((x: unknown) => String(x).trim()).filter(Boolean)
+    .map((x: string) => x.includes(' > ') ? x : `Строительство и ремонт > ${x}`).slice(0, 60);
+  return { name, wbPath, ozonBranches };
+}
+
 /** Настройки из хранилища поверх умолчаний: неизвестные и битые поля игнорируются. */
 export function mergeDealsConfig(saved: unknown): DealsConfig {
   const d = DEFAULT_DEALS_CONFIG;
@@ -110,7 +127,8 @@ export function mergeDealsConfig(saved: unknown): DealsConfig {
   const range = (v: any, fb: [number, number]): [number, number] => Array.isArray(v) && v.length === 2 ? [num(v[0], fb[0], 0), num(v[1], fb[1], 0)] : fb;
   return {
     enabled: typeof s.enabled === 'boolean' ? s.enabled : d.enabled,
-    categories: Array.isArray(s.categories) && s.categories.length ? s.categories : d.categories,
+    mpEnabled: { wb: typeof s.mpEnabled?.wb === 'boolean' ? s.mpEnabled.wb : d.mpEnabled.wb, ozon: typeof s.mpEnabled?.ozon === 'boolean' ? s.mpEnabled.ozon : d.mpEnabled.ozon },
+    categories: Array.isArray(s.categories) ? s.categories.map(normCategory).filter((c): c is DealCategory => !!c) : d.categories,
     minDiscountPct: num(s.minDiscountPct, d.minDiscountPct, 5, 95),
     minPrice: num(s.minPrice, d.minPrice, 0),
     maxPrice: num(s.maxPrice, d.maxPrice, 1),
@@ -124,8 +142,8 @@ export function mergeDealsConfig(saved: unknown): DealsConfig {
     dayWindow: isWindow(s.dayWindow) ? s.dayWindow : d.dayWindow,
     listWindow: isWindow(s.listWindow) ? s.listWindow : d.listWindow,
     quietWindows: Array.isArray(s.quietWindows) && s.quietWindows.every(isWindow) ? s.quietWindows : d.quietWindows,
-    quietHourly: s.quietHourly && typeof s.quietHourly === 'object' ? { ...d.quietHourly, ...s.quietHourly } : d.quietHourly,
-    quietMonthDays: s.quietMonthDays && isWindow(s.quietMonthDays.window) && Array.isArray(s.quietMonthDays.days) ? s.quietMonthDays : d.quietMonthDays,
+    quietHourly: s.quietHourly && typeof s.quietHourly === 'object' && Array.isArray(s.quietHourly.hours) ? s.quietHourly : s.quietHourly === null ? null : d.quietHourly,
+    quietMonthDays: s.quietMonthDays && isWindow(s.quietMonthDays.window) && Array.isArray(s.quietMonthDays.days) ? s.quietMonthDays : s.quietMonthDays === null ? null : d.quietMonthDays,
     budgetPerHour: pair(s.budgetPerHour, d.budgetPerHour),
     listBudgetPerHour: pair(s.listBudgetPerHour, d.listBudgetPerHour),
     listPauseMs: { wb: range(s.listPauseMs?.wb, d.listPauseMs.wb), ozon: range(s.listPauseMs?.ozon, d.listPauseMs.ozon) },
@@ -158,9 +176,9 @@ export function isQuietTime(cfg: DealsConfig, now: number): string | null {
   for (const w of cfg.quietWindows) if (inWindow(w, now)) return `окно других агентов ${w}`;
   const m = mskMinute(now), h = Math.floor(m / 60), mm = m % 60;
   const q = cfg.quietHourly;
-  if (h >= q.hours[0] && h <= q.hours[1] && mm >= q.fromMin && mm < q.toMin) return `отзывы Ozon (:${q.fromMin}–:${q.toMin})`;
+  if (q && h >= q.hours[0] && h <= q.hours[1] && mm >= q.fromMin && mm < q.toMin) return `отзывы Ozon (:${q.fromMin}–:${q.toMin})`;
   const day = new Date(now + MSK).getUTCDate();
-  if (cfg.quietMonthDays.days.includes(day) && inWindow(cfg.quietMonthDays.window, now)) return 'сезонность';
+  if (cfg.quietMonthDays && cfg.quietMonthDays.days.includes(day) && inWindow(cfg.quietMonthDays.window, now)) return 'сезонность';
   return null;
 }
 

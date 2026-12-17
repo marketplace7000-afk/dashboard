@@ -1,7 +1,7 @@
 import { useState, useEffect } from 'react';
 import { useActivityPing } from './utils/activityPing';
 import {
-  GaugeIcon, TagIcon, ChatCircleTextIcon, PaperPlaneTiltIcon,
+  GaugeIcon, TagIcon, SealPercentIcon, ChatCircleTextIcon, PaperPlaneTiltIcon,
   GearIcon,
   CaretRightIcon, MegaphoneIcon,
   ListIcon, RobotIcon, ChatsCircleIcon, PulseIcon, CalendarCheckIcon, BinocularsIcon, WarehouseIcon, UsersThreeIcon, PackageIcon, PushPinIcon, WalletIcon, TargetIcon, ShoppingCartIcon
@@ -19,6 +19,7 @@ import { Competitors } from './pages/Competitors';
 import { Cards } from './pages/Cards';
 import { Finance } from './pages/Finance';
 import { Purchase } from './pages/Purchase';
+import { Deals } from './pages/Deals';
 import { Rnp } from './pages/Rnp';
 import { RnpActions } from './pages/RnpActions';
 import { Plan } from './pages/Plan';
@@ -37,7 +38,7 @@ import { ErrorBoundary } from './components/ErrorBoundary';
 // закрыт (api/_lib/sklad/archive.ts). Вернуть — false здесь и SKLAD_ENABLED=1 на сервере.
 const SKLAD_ARCHIVED = true;
 
-type Page = 'dashboard' | 'access' | 'sklad' | 'prices' | 'rnp' | 'actions' | 'plan' | 'fbo' | 'reviews' | 'chats' | 'ads' | 'competitors' | 'cards' | 'finance' | 'purchase' | 'collectors' | 'settings';
+type Page = 'dashboard' | 'access' | 'sklad' | 'prices' | 'rnp' | 'actions' | 'plan' | 'fbo' | 'reviews' | 'chats' | 'ads' | 'competitors' | 'cards' | 'finance' | 'purchase' | 'deals' | 'collectors' | 'settings';
 
 // 25.09.2026: разделы «Прогноз закупок», «Маржинальность», «Распределение»,
 // «ROI и алерты», «BI и финансы», «База знаний», «Себестоимость» удалены по
@@ -76,6 +77,8 @@ const NAV_AFTER_PROCUREMENT: { key: Page; Icon: any; label: string }[] = [
   { key: 'finance',     Icon: WalletIcon,          label: 'Финансы' },
   // 19.11.2026: что, сколько и когда заказать в Китае — только владелец, галочки в «Доступах» нет.
   { key: 'purchase',    Icon: ShoppingCartIcon,    label: 'Закупки' },
+  // 17.12.2026: агент ищет сильные скидки в выбранных категориях WB/Ozon → группа «Скидки» — только владелец.
+  { key: 'deals',       Icon: SealPercentIcon,     label: 'Скидки' },
   // 13.12.2026: «Таймслоты» переехали вкладкой в «Остатки» (вместе с «Распределением») — галочка в «Доступах» осталась.
 ];
 const NAV_CONFIG: { key: Page; Icon: any; label: string }[] = [
@@ -104,6 +107,7 @@ const TITLES: Record<Page, string> = {
   cards: 'Ведение карточек',
   finance: 'Финансы · платёжный календарь',
   purchase: 'Закупки · что и когда заказать',
+  deals: 'Скидки · поиск товаров со скидкой',
   collectors: 'Сборщики · агенты на ПК',
   settings: 'Настройки',
 };
@@ -114,7 +118,7 @@ export function App() {
   // 08.11: e-avtovibe.ru/#prices-discounts — «Цены» → «Заявки на скидку» (из напоминания в чате Ozon).
   const [page, setPage] = useState<Page>(() => (typeof location === 'undefined' ? 'dashboard'
     : location.hash.startsWith('#competitors') ? 'competitors' : location.hash.startsWith('#prices') ? 'prices'
-    : location.hash.startsWith('#finance') ? 'finance' : location.hash.startsWith('#fbo') ? 'fbo' : location.hash.startsWith('#purchase') ? 'purchase' : 'dashboard'));
+    : location.hash.startsWith('#finance') ? 'finance' : location.hash.startsWith('#fbo') ? 'fbo' : location.hash.startsWith('#purchase') ? 'purchase' : location.hash.startsWith('#deals') ? 'deals' : 'dashboard'));
   // Переход по ссылке внутри кабинета («Запланировать оплату» в «Закупках» → #finance?new=purchase…): «Финансы» сами читают адрес.
   useEffect(() => {
     const on = () => { if (location.hash.startsWith('#finance')) setPage('finance'); };
@@ -129,7 +133,7 @@ export function App() {
   const [me, setMe] = useState<{ name: string; role: Role; sections: string[] } | null>(null);
   const restricted = !!me && me.sections.every(s => s === 'sklad');
   // 13.12: галочка 'timeslots' больше не пункт меню, а вкладки «Остатков» — сама страницей не считается.
-  const allowed = (k: Page) => (k as string) === 'timeslots' ? false : k === 'actions' ? !restricted : k === 'access' || k === 'cards' || k === 'finance' || k === 'purchase' ? me?.role === 'owner'
+  const allowed = (k: Page) => (k as string) === 'timeslots' ? false : k === 'actions' ? !restricted : k === 'access' || k === 'cards' || k === 'finance' || k === 'purchase' || k === 'deals' ? me?.role === 'owner'
     : !(SKLAD_ARCHIVED && k === 'sklad') && (!me || me.sections.includes(k));
 
   useEffect(() => {
@@ -253,6 +257,7 @@ export function App() {
           {view === 'cards' && <Cards onOpenAds={() => setPage('ads')} onOpenCompetitors={() => setPage('competitors')} />}
           {view === 'finance' && <Finance />}
           {view === 'purchase' && <Purchase />}
+          {view === 'deals' && <Deals />}
           {view === 'settings' && <Settings />}
           {view === 'collectors' && <AgentHosts />}
           {view === 'access' && <Access />}

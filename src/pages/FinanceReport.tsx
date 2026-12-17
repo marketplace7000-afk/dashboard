@@ -160,11 +160,15 @@ export function ItogiTab() {
   const partial = isRange ? pieces.filter(([, sh]) => sh > 0 && sh < 0.999).map(([mm]) => MONTHS[mm - 1]) : [];
   const notIn = isRange ? pieces.filter(([, sh]) => sh === 0).map(([mm]) => MONTHS[mm - 1]) : [];
 
-  const row3 = (label: string, c: Cell3, sub: (mp: keyof Cell3) => string, hint?: string, cls = '') => (
-    <tr className={cls}>
+  // полоска под суммой: её длина — тот же процент, что подписан под цифрой (17.12, просьба владельца)
+  const bar = (frac: number | null | undefined, mp: keyof Cell3) => (frac === null || frac === undefined || !Number.isFinite(frac) ? null
+    : <span className={`fin-cbar ${mp} ${frac < 0 ? 'neg' : ''}`}><i style={{ width: `${Math.min(100, Math.abs(frac) * 100)}%` }} /></span>);
+  const ratio = (v: number | null, base: number | null) => (v === null || !base ? null : v / base);
+  const row3 = (label: string, c: Cell3, sub: (mp: keyof Cell3) => string, hint?: string, frac?: (mp: keyof Cell3) => number | null) => (
+    <tr>
       <td><span className="fin-rl">{label}</span>{hint && <span className="fin-pct">{hint}</span>}</td>
       {(['wb', 'ozon', 'total'] as const).map(mp => (
-        <td key={mp} className={`c ${mp === 'total' ? 'all' : ''} ${(c[mp] ?? 0) < 0 ? 'bad' : ''}`}><b>{rub(c[mp])}</b><span className="fin-pct">{sub(mp)}</span></td>
+        <td key={mp} className={`c col-${mp} ${(c[mp] ?? 0) < 0 ? 'bad' : ''}`}><b>{rub(c[mp])}</b>{frac && bar(frac(mp), mp)}<span className="fin-pct">{sub(mp)}</span></td>
       ))}
     </tr>
   );
@@ -173,8 +177,8 @@ export function ItogiTab() {
   const res = (label: string, c: Cell3, cls = '', sub?: (v: number | null) => string) => (
     <tr className={`fin-step ${cls}`}>
       <td><span className="fin-rl">{label}</span></td>
-      {MP3.map(mp => c[mp] === null && cls === 'last' && mp !== 'total' ? <td key={mp} className="c muted">—</td> : (
-        <td key={mp} className={`c ${mp === 'total' ? 'all' : ''} ${(c[mp] ?? 0) < 0 ? 'bad' : ''}`}><b>{rub(c[mp])}</b>
+      {MP3.map(mp => c[mp] === null && cls === 'last' && mp !== 'total' ? <td key={mp} className={`c col-${mp} muted`}>—</td> : (
+        <td key={mp} className={`c col-${mp} ${(c[mp] ?? 0) < 0 ? 'bad' : ''}`}><b>{rub(c[mp])}</b>{bar(sub ? ratio(c[mp], np) : ratio(c[mp], finRev[mp]), mp)}
           <span className="fin-pct">{sub ? sub(c[mp]) : share(c[mp], finRev[mp]) && `${share(c[mp], finRev[mp])} от выручки`}</span></td>
       ))}
     </tr>
@@ -183,7 +187,7 @@ export function ItogiTab() {
   const ded = (label: string, c: Cell3, hint?: string) => (
     <tr className="fin-ded">
       <td><span className="fin-rl">{label}</span>{hint && <span className="fin-pct">{hint}</span>}</td>
-      {MP3.map(mp => <td key={mp} className={`c ${mp === 'total' ? 'all' : ''}`}>{c[mp] === null ? <span className="muted">—</span> : `${c[mp]! > 0 ? '+' : c[mp]! < 0 ? '−' : ''}${nf0.format(Math.abs(Math.round(c[mp]!)))} ₽`}</td>)}
+      {MP3.map(mp => <td key={mp} className={`c col-${mp}`}>{c[mp] === null ? <span className="muted">—</span> : `${c[mp]! > 0 ? '+' : c[mp]! < 0 ? '−' : ''}${nf0.format(Math.abs(Math.round(c[mp]!)))} ₽`}</td>)}
     </tr>
   );
   const takeaways: string[] = [];
@@ -193,7 +197,8 @@ export function ItogiTab() {
   const tax = (fin('vat', 'total') ?? 0) + (fin('usn', 'total') ?? 0);
   if (tax && revT) takeaways.push(`Налоги — ${pct(tax / revT)} выручки`);
   if (np !== null && revT) takeaways.push(`Чистыми — ${pct(np / revT)}`);
-  const title = isRange ? `${dmy(rOk?.from ?? fromV)} – ${dmy(rOk?.to ?? toV)}` : `${mode === 'ytd' ? `Январь–${MONTHS[sel - 1]}` : cap(MONTHS[sel - 1])} ${data.year}`;
+  const rF = rOk?.from ?? fromV, rT = rOk?.to ?? toV;
+  const title = isRange ? `${rF.slice(0, 4) === rT.slice(0, 4) ? ddmm(rF) : dmy(rF)} – ${dmy(rT)}` : `${mode === 'ytd' ? `Январь–${MONTHS[sel - 1]}` : cap(MONTHS[sel - 1])} ${data.year}`;
 
   return (
     <div className="fin-col">
@@ -208,11 +213,11 @@ export function ItogiTab() {
           <button className={mode === 'ytd' ? 'on' : ''} onClick={() => setMode('ytd')}>С начала года</button>
           <button className={isRange ? 'on' : ''} onClick={() => setRange(fromV, toV)}>Свой период</button>
         </div>
-        <button className="btn btn-sm" disabled={busy} onClick={() => void reload('/api/finance/report?force=1')} title="Перечитать отчёт финансиста сейчас"><ArrowClockwiseIcon className={busy || rngBusy ? 'spin' : ''} /> Обновить</button>
-        <div className={`fin-range ${isRange ? 'on' : ''}`}>
+        {isRange && <div className="fin-range on">
           <span>с</span><input className="input" type="date" min={minD} max={maxD} value={fromV} onChange={e => { if (e.target.value) setRange(e.target.value, toV); }} aria-label="Начало периода" />
           <span>по</span><input className="input" type="date" min={minD} max={maxD} value={toV} onChange={e => { if (e.target.value) setRange(fromV, e.target.value); }} aria-label="Конец периода" />
-        </div>
+        </div>}
+        <button className="btn btn-sm" disabled={busy} onClick={() => void reload('/api/finance/report?force=1')} title="Обновить — перечитать отчёт финансиста сейчас" aria-label="Обновить"><ArrowClockwiseIcon className={busy || rngBusy ? 'spin' : ''} />{isRange ? '' : ' Обновить'}</button>
       </div>
       <SrcLine apiAt={apiTo} finAt={finChanged} />
       {data.error && <div className="fin-alert">Отчёт финансиста сейчас не читается ({data.error}) — показана копия от {atText(data.readAt)}.</div>}
@@ -229,12 +234,12 @@ export function ItogiTab() {
         <div className="fin-scroll fin-white">
           <table className="fin-table fin-sum-table">
             <thead><tr><th>Показатель</th>
-              <th className="c mp" style={{ ['--mp' as string]: C.wb }}>WB</th><th className="c mp" style={{ ['--mp' as string]: C.ozon }}>Ozon</th><th className="c mp all" style={{ ['--mp' as string]: C.total }}>Всего</th></tr></thead>
+              <th className="c mp col-wb" style={{ ['--mp' as string]: C.wb }}>WB</th><th className="c mp col-ozon" style={{ ['--mp' as string]: C.ozon }}>Ozon</th><th className="c mp col-total" style={{ ['--mp' as string]: C.total }}>Всего</th></tr></thead>
             <tbody>
               <tr className="fin-grp"><td colSpan={4}>Продажи{isCur && mode === 'month' ? ' — на сегодня' : ''}</td></tr>
-              {row3('Заказы', ordersRub.cell, mp => ordersCnt.cell[mp] === null ? '' : `${nf0.format(ordersCnt.cell[mp]!)} шт`, `все заказы, включая будущие отмены · ${ordersRub.src}`)}
-              {row3('Выручка после возвратов', rev.cell, mp => share(rev.cell[mp], rev.cell.total) && `${share(rev.cell[mp], rev.cell.total)} всей выручки`, `по цене продавца, до СПП и скидок площадки · ${rev.src}`)}
-              {row3('Выручка после СПП', revB.cell, mp => share(revB.cell[mp], rev.cell[mp]) && `${share(revB.cell[mp], rev.cell[mp])} от выручки до СПП`, `сколько заплатили покупатели — база налога · ${revB.src}`)}
+              {row3('Заказы', ordersRub.cell, mp => ordersCnt.cell[mp] === null ? '' : `${nf0.format(ordersCnt.cell[mp]!)} шт`, `все заказы, включая будущие отмены · ${ordersRub.src}`, mp => ratio(ordersRub.cell[mp], ordersRub.cell.total))}
+              {row3('Выручка после возвратов', rev.cell, mp => share(rev.cell[mp], rev.cell.total) && `${share(rev.cell[mp], rev.cell.total)} всей выручки`, `по цене продавца, до СПП и скидок площадки · ${rev.src}`, mp => ratio(rev.cell[mp], rev.cell.total))}
+              {row3('Выручка после СПП', revB.cell, mp => share(revB.cell[mp], rev.cell[mp]) && `${share(revB.cell[mp], rev.cell[mp])} от выручки до СПП`, `сколько заплатили покупатели — база налога · ${revB.src}`, mp => ratio(revB.cell[mp], rev.cell[mp]))}
               <tr className="fin-grp"><td colSpan={4}>Прибыль — каждая строка = строка выше минус вычет · финансист{finChanged ? `, менялся ${ddmm(finChanged.slice(0, 10))}` : ''}</td></tr>
               {res('Маржинальная прибыль', mpC)}
               {ded('Налоги — УСН и НДС', minus(matC, mpC))}

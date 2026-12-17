@@ -843,3 +843,33 @@
 .fin-sum-table tr.fin-step .fin-rl { font-weight: 600; }
 .fin-sum-table tr.fin-step td { padding-top: 10px; padding-bottom: 10px; }
 .fin-sum-table tr.last td { border-top: 2px solid var(--border); }
+/* 17.12 поздно: столбцы WB / Ozon / Всего — свой лёгкий цвет у каждой площадки и полоска доли под суммой,
+   чтобы широкие столбцы не выглядели пустыми и сравнивались одним взглядом; даты — сразу за «Свой период» */
+.fin-itogi-bar .fin-range { margin-left: 0; }
+.fin-sum-table { --wb-tint: rgba(203, 17, 171, .055); --oz-tint: rgba(0, 91, 255, .055); --all-tint: #eef1f5; }
+.fin-sum-table th:first-child, .fin-sum-table td:first-child { width: 31%; }
+.fin-sum-table .col-wb { background: var(--wb-tint); }
+.fin-sum-table .col-ozon { background: var(--oz-tint); }
+.fin-sum-table .col-total { background: var(--all-tint); }
+.fin-sum-table th.mp { font-size: var(--sa-body); padding-top: 14px; padding-bottom: 14px; }
+.fin-sum-table th.col-wb { color: #a30d8a; }
+.fin-sum-table th.col-ozon { color: #0047c7; }
+.fin-sum-table td.c { border-left: 6px solid #fff; }
+.fin-sum-table tr.fin-ded td.col-wb { background: rgba(203, 17, 171, .03); }
+.fin-sum-table tr.fin-ded td.col-ozon { background: rgba(0, 91, 255, .03); }
+.fin-sum-table tr.fin-ded td.col-total { background: #f4f6f9; }
+.fin-cbar { display: block; width: 72%; max-width: 220px; height: 7px; margin: 7px auto 5px; border-radius: 999px; background: rgba(15, 23, 42, .08); overflow: hidden; }
+.fin-cbar i { display: block; height: 100%; border-radius: 999px; }
+.fin-cbar.wb i { background: #cb11ab; }
+.fin-cbar.ozon i { background: #005bff; }
+.fin-cbar.total i { background: #121820; }
+.fin-cbar.neg i { background: var(--bad); }
+.fin-sum-table tr.fin-grp td { background: #fff; }
+@media (max-width: 640px) { .fin-cbar { width: 90%; } .fin-sum-table td.c { border-left-width: 3px; } }
+.fin-itogi-bar .fin-range { padding: 4px 8px; gap: 6px; }
+.fin-itogi-bar .fin-range .input { padding: 5px 6px; }
+.fin-itogi-bar { gap: 8px; }
+.fin-itogi-bar .fin-month h2 { font-size: 25px; }
+.fin-itogi-bar .fin-seg button { padding: 9px 12px; }
+.fin-itogi-bar .fin-range { font-size: var(--sa-small); }
+.fin-itogi-bar .fin-range .input { font-size: 18px; padding: 4px 4px; }

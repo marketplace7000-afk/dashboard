@@ -26,7 +26,7 @@ import {
 } from '../scenarios/wbSupplySlots';
 import type { TsAgentHunt, TsCell, TsReport } from '../../../shared/timeslots';
 
-const VERSION = 'ts-1 (05.12.2026)';
+const VERSION = 'ts-2 (17.12.2026)';
 const DIR = join(dirname(fileURLToPath(import.meta.url)), '..', '..', 'logs', 'slots');
 mkdirSync(DIR, { recursive: true });
 const STOP = join(DIR, 'STOP');
@@ -277,14 +277,39 @@ async function runHunt(page: Page, h: TsAgentHunt): Promise<HuntOutcome> {
 async function main(): Promise<void> {
   log('  ', `служба «Таймслоты» запущена (${VERSION}), сайт ${API || '—'}`);
   if (!(await ensureChrome())) { log('✖ ', 'Chrome агента не отвечает'); await sleep(60_000); process.exit(2); }
-  const browser = await chromium.connectOverCDP(`http://127.0.0.1:${Number(process.env.CHROME_DEBUG_PORT) || 9222}`);
-  const page = await browser.contexts()[0].newPage();
+  const cdp = `http://127.0.0.1:${Number(process.env.CHROME_DEBUG_PORT) || 9222}`;
+  let browser = await chromium.connectOverCDP(cdp);
+  let page = await browser.contexts()[0].newPage();
   await prepPage(page);
+  // Chrome могли перезапустить или закрыть вкладку агента (так было 15.12: служба двое суток
+  // держалась за мёртвую вкладку). Перед каждым кругом проверяем и подключаемся заново.
+  const reconnect = async (): Promise<boolean> => {
+    if (!page.isClosed() && browser.isConnected()) return true;
+    log('⚠ ', 'вкладка агента в Chrome закрыта — подключаюсь заново');
+    try {
+      if (!browser.isConnected() || !(await ensureChrome())) {
+        await browser.close().catch(e => log('⚠ ', `старое подключение не закрылось: ${(e as Error).message}`));
+        if (!(await ensureChrome())) return false;
+        browser = await chromium.connectOverCDP(cdp);
+      }
+      page = await browser.contexts()[0].newPage();
+      await prepPage(page);
+      log('  ', 'снова подключился к Chrome агента');
+      return true;
+    } catch (e) { log('✖ ', `не подключился к Chrome агента: ${(e as Error).message}`); return false; }
+  };
   let draftsAt = 0;
   let badRounds = 0;
   let loginNotified = false;
+  let chromeFails = 0;
   try {
     while (!stopped()) {
+      if (!(await reconnect())) {
+        // Пять неудач подряд — выходим: launchd перезапустит службу с чистого листа.
+        if (++chromeFails >= 5) { await telegram('Chrome агента на Mac не отвечает — служба перезапускается', 'chrome'); process.exit(2); }
+        await sleep(60_000); continue;
+      }
+      chromeFails = 0;
       const pl = await poll();
       if (Date.now() - draftsAt > DRAFTS_EVERY_MS) {
         draftsAt = Date.now();

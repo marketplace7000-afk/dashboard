@@ -10,7 +10,10 @@
  */
 
 export type VatStep = { from: number; to: number | null; pct: number };
+export type TaxRegime = 'usn' | 'osno';
 export type TaxSettings = {
+  /** система налогообложения (17.12, просьба владельца): УСН со ступенями НДС или ОСНО с одной ставкой НДС */
+  regime: TaxRegime;
   usnPct: number;
   /** ставка НДС с 1 января (по доходу прошлого года) */
   vatStartPct: number;
@@ -29,6 +32,7 @@ export type TaxSettings = {
  * так считает финансист (ноябрь: 39 396 205 × 5/105 = 1 876 010 ₽ — до рубля как у него).
  */
 export const TAX_DEFAULTS: TaxSettings = {
+  regime: 'usn',
   usnPct: 1,
   vatStartPct: 5,
   vatSteps: [
@@ -48,6 +52,7 @@ export function cleanTaxSettings(x: Partial<TaxSettings> | null | undefined): Ta
     : TAX_DEFAULTS.vatSteps;
   const lim = x?.yearLimit === null ? null : n(x?.yearLimit, TAX_DEFAULTS.yearLimit ?? 0) || null;
   return {
+    regime: x?.regime === 'osno' ? 'osno' : 'usn',
     usnPct: Math.max(0, Math.min(30, n(x?.usnPct, TAX_DEFAULTS.usnPct))),
     vatStartPct: Math.max(0, Math.min(30, n(x?.vatStartPct, TAX_DEFAULTS.vatStartPct))),
     vatSteps: steps, yearLimit: lim, warnDays: Math.max(7, Math.min(365, n(x?.warnDays, TAX_DEFAULTS.warnDays))),
@@ -61,7 +66,9 @@ export function stepPct(cum: number, s: TaxSettings): number {
   return pct;
 }
 /** Ставка НДС в месяце: не ниже ставки с начала года; ступень — по базе, накопленной ДО месяца. */
-export const vatPctFor = (cumBefore: number, s: TaxSettings) => Math.max(s.vatStartPct, stepPct(cumBefore, s));
+export const vatPctFor = (cumBefore: number, s: TaxSettings) => s.regime === 'osno' ? s.vatStartPct : Math.max(s.vatStartPct, stepPct(cumBefore, s));
+/** УСН — только на упрощёнке; на ОСНО налог на прибыль считается от прибыли, его ведёт финансист. */
+const usnPctOf = (s: TaxSettings) => (s.regime === 'osno' ? 0 : s.usnPct);
 /** НДС «внутри цены» и УСН с базы без НДС. */
 export const vatOf = (base: number, pct: number) => base * pct / (100 + pct);
 export const usnOf = (base: number, pct: number, usnPct: number) => (base - vatOf(base, pct)) * usnPct / 100;
@@ -88,8 +95,8 @@ export function taxYear(year: number, fact: Array<number | null>, forecast: numb
   const months: TaxMonth[] = [];
   let cum = 0;
   const crossings: Crossing[] = [];
-  const thresholds: Array<{ what: string; amount: number; pct?: number }> = s.vatSteps.filter(st => st.from > 0 && st.pct > s.vatStartPct) /* ступень не выше ставки с начала года ничего не меняет */.map(st => ({ what: `НДС ${st.pct} %`, amount: st.from, pct: st.pct }));
-  if (s.yearLimit) thresholds.push({ what: 'Годовой лимит', amount: s.yearLimit });
+  const thresholds: Array<{ what: string; amount: number; pct?: number }> = s.regime === 'osno' ? [] : s.vatSteps.filter(st => st.from > 0 && st.pct > s.vatStartPct) /* ступень не выше ставки с начала года ничего не меняет */.map(st => ({ what: `НДС ${st.pct} %`, amount: st.from, pct: st.pct }));
+  if (s.yearLimit && s.regime !== 'osno') thresholds.push({ what: 'Годовой лимит', amount: s.yearLimit });
   for (let m = 1; m <= 12; m++) {
     const past = year < curY || (year === curY && m < curM);
     const isCur = year === curY && m === curM;
@@ -109,8 +116,8 @@ export function taxYear(year: number, fact: Array<number | null>, forecast: numb
     }
     const planBase = plans[m] ?? null;
     months.push({
-      m, base, kind, cum, vatPct, usn: usnOf(base, vatPct, s.usnPct), vat: vatOf(base, vatPct),
-      planBase, planUsn: planBase === null ? null : usnOf(planBase, vatPct, s.usnPct),
+      m, base, kind, cum, vatPct, usn: usnOf(base, vatPct, usnPctOf(s)), vat: vatOf(base, vatPct),
+      planBase, planUsn: planBase === null ? null : usnOf(planBase, vatPct, usnPctOf(s)),
       planVat: planBase === null ? null : vatOf(planBase, vatPct),
     });
   }

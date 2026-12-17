@@ -9,7 +9,7 @@
  *
  * Единый формат для обеих площадок (замечание владельца 22.10):
  *   выручка  — по цене продавца, ДО СПП / соинвеста: WB — retailPriceWithDisc × шт
- *              (retailAmount в отчёте — уже после СПП), Ozon — sale_amount начисления;
+ *              (retailAmount в отчёте — уже после СПП), Ozon — seller_price начисления (с 01.12 sale_amount — уже цена покупателя);
  *   комиссия — всё, что площадка удержала с этой цены, кроме логистики:
  *              WB — выручка до СПП − «к перечислению», Ozon — commission начисления.
  * По артикулам — чтобы считать только настоящие товары (себестоимость заведена в
@@ -182,6 +182,9 @@ async function collectOzon(): Promise<string> {
   // v3 (17.12): история проходится заново — заполнить rev_buyer (дни с живым кэшем начислений запросов не дают)
   let back = metaGet('ozon:backfill_to:v3') ?? addDays(mskDate(6), -1);
   for (let k = 0; k < 15 && back >= HISTORY_START; k++, back = addDays(back, -1)) dates.push(back);
+  // v4 (17.12): один раз пересчитать дни с 01.12 — выручка Ozon по цене продавца (см. ниже)
+  const redoDec = metaGet('ozon:dec_seller_price:v4') !== '1';
+  if (redoDec) for (let x = '2026-12-01'; x < mskDate(6); x = addDays(x, 1)) if (!dates.includes(x)) dates.push(x);
   const facts: DayFacts = new Map();
   let failed = 0;
   for (const date of dates) {
@@ -195,11 +198,18 @@ async function collectOzon(): Promise<string> {
       if (sold.length) {
         for (const p of products) {
           const sku = offerOf(p.sku);
-          const rev = n(p.commission?.sale_amount ?? p.commission?.seller_price);
+          // Выручка — цена продавца (seller_price). До 01.12.2026 sale_amount совпадал с ней, с 01.12 Ozon
+          // отменил баллы и пишет в sale_amount цену покупателя + соинвест (≈ sale_price), поэтому
+          // выручка «до СПП» у Ozon с декабря совпадала с «после СПП» (99 %, замечание владельца 17.12).
+          // Разница seller_price − sale_amount — то, что Ozon удержал с цены продавца: идёт в комиссию,
+          // прибыль от этого не меняется.
+          const sellerP = p.commission?.seller_price ? n(p.commission.seller_price) : null;
+          const saleA = n(p.commission?.sale_amount ?? p.commission?.seller_price);
+          const rev = sellerP ?? saleA;
           bump(facts, date, sku, 'rev', rev);
           // цена покупателя (после баллов и соинвеста Ozon); у возвратов отрицательная
           bump(facts, date, sku, 'rev_buyer', n(p.commission?.sale_price));
-          bump(facts, date, sku, 'commission', -n(p.commission?.commission ?? p.commission?.sale_commission));
+          bump(facts, date, sku, 'commission', -n(p.commission?.commission ?? p.commission?.sale_commission) + (rev - saleA));
           bump(facts, date, sku, 'logistics', -(p.delivery?.services ?? []).reduce((s, x) => s + n(x.accrued), 0));
           if (p.commission) bump(facts, date, sku, 'units', Math.sign(rev) * (Number(p.quantity) || 1));
         }
@@ -233,6 +243,7 @@ async function collectOzon(): Promise<string> {
   }
   const written = writeDays('ozon', facts);
   metaSet('ozon:backfill_to:v3', back);
+  if (redoDec && !failed) metaSet('ozon:dec_seller_price:v4', '1');
   const covered = [...facts.keys(), metaGet('ozon:covered_to') ?? ''].sort().at(-1)!;
   if (covered) metaSet('ozon:covered_to', covered);
   return `Ozon: дней ${written}${failed ? `, не открылись ${failed}` : ''}, история с ${back < HISTORY_START ? HISTORY_START : addDays(back, 1)}`;

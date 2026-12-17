@@ -13,7 +13,7 @@ import {
 import { apiGet, apiPost, errText } from '../api/http';
 import type { MonthVals, RepMetric, BsPoint } from '../../shared/finReport';
 import type { Assumptions, FinEvent, HealthSignal, MonthPL, PlanInputs, PlanRow, Scenario } from '../../shared/finPlan';
-import type { Crossing, TaxMonth, TaxSettings, VatStep } from '../../shared/finTax';
+import type { Crossing, TaxMonth, TaxRegime, TaxSettings, VatStep } from '../../shared/finTax';
 
 // ─── общее ──────────────────────────────────────────────────────────────────
 const C = { wb: '#cb11ab', ozon: '#005bff', total: '#121820', own: '#0f766e', credits: '#c2410c', investors: '#ea580c', suppliers: '#f59e0b', taxes: '#a16207', other: '#9ca3af' };
@@ -71,35 +71,67 @@ function SrcLine({ apiAt, finAt, extra }: { apiAt?: string | null; finAt?: strin
 
 // ═══ Итоги ══════════════════════════════════════════════════════════════════
 type Cell3 = { wb: number | null; ozon: number | null; total: number | null };
+type RangeResp = { ok: boolean; error?: string; today: string; from: string; to: string; year: number; share: Record<number, number>; api: { wb: ApiMp; ozon: ApiMp }; failed: string[] };
+type Mode = 'month' | 'ytd' | 'range';
+const isIso = (x: string) => /^\d{4}-\d{2}-\d{2}$/.test(x);
+const dmy = (d: string) => `${d.slice(8, 10)}.${d.slice(5, 7)}.${d.slice(0, 4)}`;
+
 export function ItogiTab() {
   const { data, err, busy, reload } = useLoad<ReportResp>('/api/finance/report');
   const [m, setM] = useState<number | null>(null);
-  const [ytd, setYtd] = useState(false);
+  const [mode, setMode] = useState<Mode>('month');
+  const [from, setFrom] = useState(''); const [to, setTo] = useState('');
+  const [rng, setRng] = useState<RangeResp | null>(null); const [rngErr, setRngErr] = useState(''); const [rngBusy, setRngBusy] = useState(false);
+  useEffect(() => {
+    if (mode !== 'range' || !isIso(from) || !isIso(to)) return;
+    let alive = true; setRngBusy(true);
+    apiGet<RangeResp>(`/api/finance/report/range?from=${from}&to=${to}`)
+      .then(r => { if (alive) { setRng(r.data); setRngErr(''); } })
+      .catch(e => { if (alive) setRngErr(errText(e)); })
+      .finally(() => { if (alive) setRngBusy(false); });
+    return () => { alive = false; };
+  }, [mode, from, to]);
   if (err) return <div className="fin-alert">Цифры не загрузились: {err}. Обновите страницу через минуту.</div>;
   if (!data) return <div className="card muted">Загружаю отчёт финансиста и кабинеты…</div>;
   if (!data.ok) return <div className="fin-alert">Отчёт финансиста не прочитан: {data.error}</div>;
   const curM = Number(data.today.slice(5, 7));
   const maxM = Number(data.today.slice(0, 4)) > data.year ? 12 : curM;
   const sel = m ?? maxM;
-  const months = ytd ? Array.from({ length: sel }, (_, i) => i + 1) : [sel];
-  const isCur = sel === curM && Number(data.today.slice(0, 4)) === data.year;
+  const isRange = mode === 'range';
+  const rOk = isRange && rng?.ok ? rng : null;
+  const fromV = from || `${data.today.slice(0, 8)}01`, toV = to || data.today;
+  const minD = `${data.year}-01-01`, maxD = Number(data.today.slice(0, 4)) > data.year ? `${data.year}-12-31` : data.today;
+  const setRange = (f: string, t: string) => { setFrom(f); setTo(t); setMode('range'); };
+  // какие месяцы финансиста входят и какой долей (у месяца и «с начала года» — целиком)
+  const pieces: Array<[number, number]> = isRange
+    ? (rOk ? Object.entries(rOk.share).map(([k, v]) => [Number(k), v] as [number, number]) : [])
+    : mode === 'ytd' ? Array.from({ length: sel }, (_, i) => [i + 1, 1] as [number, number]) : [[sel, 1]];
+  const months = pieces.map(x => x[0]);
+  const isCur = !isRange && sel === curM && Number(data.today.slice(0, 4)) === data.year;
 
-  const fin = (k: RepMetric, mp: 'wb' | 'ozon' | 'total') => months.reduce<number | null>((s, mm) => {
-    const v = data.months[mm]?.[mp]?.[k]; return v === undefined ? s : (s ?? 0) + v;
+  const fin = (k: RepMetric, mp: 'wb' | 'ozon' | 'total') => pieces.reduce<number | null>((s, [mm, sh]) => {
+    const v = data.months[mm]?.[mp]?.[k]; return v === undefined || !sh ? s : (s ?? 0) + v * sh;
   }, null);
-  // продажи: месяц из кабинетов, если там он есть целиком, иначе — из отчёта финансиста
+  // продажи: из кабинетов, если там период есть целиком, иначе — из отчёта финансиста
   const sales = (apiK: keyof ApiMp, finK: RepMetric) => {
-    let src = new Set<string>();
-    const one = (mp: 'wb' | 'ozon') => months.reduce<number | null>((s, mm) => {
-      const a = data.api[mm]?.[mp]?.[apiK] as number | null | undefined;
-      if (a !== null && a !== undefined) { src.add('api'); return (s ?? 0) + a; }
-      const f = data.months[mm]?.[mp]?.[finK];
-      if (f !== undefined) { src.add('fin'); return (s ?? 0) + f; }
-      return s;
-    }, null);
+    const src = new Set<string>();
+    const one = (mp: 'wb' | 'ozon'): number | null => {
+      if (isRange) {
+        const a = rOk?.api[mp]?.[apiK] as number | null | undefined;
+        if (a !== null && a !== undefined) { src.add('api'); return a; }
+        const f = fin(finK, mp); if (f !== null) src.add('fin'); return f;
+      }
+      return months.reduce<number | null>((s, mm) => {
+        const a = data.api[mm]?.[mp]?.[apiK] as number | null | undefined;
+        if (a !== null && a !== undefined) { src.add('api'); return (s ?? 0) + a; }
+        const f = data.months[mm]?.[mp]?.[finK];
+        if (f !== undefined) { src.add('fin'); return (s ?? 0) + f; }
+        return s;
+      }, null);
+    };
     const wb = one('wb'), ozon = one('ozon');
     const cell: Cell3 = { wb, ozon, total: wb === null && ozon === null ? null : (wb ?? 0) + (ozon ?? 0) };
-    return { cell, src: src.size === 2 ? 'смешанно' : src.has('api') ? 'кабинеты' : 'финансист' };
+    return { cell, src: src.size === 2 ? 'кабинеты и финансист' : src.has('api') ? 'кабинеты WB и Ozon' : 'отчёт финансиста' };
   };
   // «Всего» прибыли — итог финансиста: в нём есть расходы, не разнесённые по площадкам (ФОТ, косвенные)
   const finCell = (k: RepMetric): Cell3 => { const wb = fin(k, 'wb'), ozon = fin(k, 'ozon'), t = fin(k, 'total'); return { wb, ozon, total: t ?? (wb === null && ozon === null ? null : (wb ?? 0) + (ozon ?? 0)) }; };
@@ -108,23 +140,27 @@ export function ItogiTab() {
   const ordersCnt = sales('ordersCnt', 'ordersCnt'), ordersRub = sales('ordersRub', 'ordersRub');
   const rev = sales('rev', 'revenue'), revB = sales('revBuyer', 'taxBase');
   const profit: Array<{ k: RepMetric; l: string; hint: string; key?: boolean }> = [
-    { k: 'margin', l: 'Маржинальная прибыль', hint: 'Выручка минус товар, логистика и комиссии' },
-    { k: 'marginAfterTax', l: 'Маржа после налога', hint: 'Маржинальная прибыль минус УСН и НДС' },
-    { k: 'ebitda', l: 'Операционная прибыль (EBITDA)', hint: 'Прибыль до процентов, налогов и износа' },
-    { k: 'netProfit', l: 'Чистая прибыль', hint: 'Что осталось после всех расходов', key: true },
+    { k: 'margin', l: 'Маржинальная прибыль', hint: 'выручка минус товар, логистика, комиссии и реклама' },
+    { k: 'marginAfterTax', l: 'Маржа после налога', hint: 'маржинальная прибыль минус УСН и НДС' },
+    { k: 'ebitda', l: 'Операционная прибыль (EBITDA)', hint: 'маржа после налога минус расходы компании' },
+    { k: 'netProfit', l: 'Чистая прибыль', hint: 'что осталось после всех расходов и процентов', key: true },
   ];
+  const common = unalloc(finCell('ebitda'));
   const np = fin('netProfit', 'total');
   const divD = fin('divD', 'total'), divA = fin('divA', 'total'), ret = fin('retained', 'total');
-  const apiTo = [data.api[sel]?.wb.revTo, data.api[sel]?.ozon.revTo].filter(Boolean).sort()[0] ?? null;
-  const finChanged = data.changedAt[sel] ?? null;
-  const finEmpty = !data.filled.includes(sel);
+  const lastM = months.length ? Math.max(...months) : sel;
+  const apiTo = isRange ? ([rOk?.api.wb.revTo, rOk?.api.ozon.revTo].filter(Boolean).sort()[0] ?? null) : ([data.api[lastM]?.wb.revTo, data.api[lastM]?.ozon.revTo].filter(Boolean).sort()[0] ?? null);
+  const finChanged = data.changedAt[lastM] ?? null;
+  const finEmpty = mode === 'month' && !data.filled.includes(sel);
   const share = (v: number | null, base: number | null) => (v === null || !base ? '' : pct(v / base));
+  const partial = isRange ? pieces.filter(([, sh]) => sh > 0 && sh < 0.999).map(([mm]) => MONTHS[mm - 1]) : [];
+  const notIn = isRange ? pieces.filter(([, sh]) => sh === 0).map(([mm]) => MONTHS[mm - 1]) : [];
 
   const row3 = (label: string, c: Cell3, sub: (mp: keyof Cell3) => string, hint?: string, cls = '') => (
     <tr className={cls}>
-      <td title={hint}><span className="fin-rl">{label}</span>{hint && <span className="fin-pct">{hint}</span>}</td>
+      <td><span className="fin-rl">{label}</span>{hint && <span className="fin-pct">{hint}</span>}</td>
       {(['wb', 'ozon', 'total'] as const).map(mp => (
-        <td key={mp} className={`r ${mp === 'total' ? 'all' : ''} ${(c[mp] ?? 0) < 0 ? 'bad' : ''}`}><b>{rub(c[mp])}</b><span className="fin-pct">{sub(mp)}</span></td>
+        <td key={mp} className={`c ${mp === 'total' ? 'all' : ''} ${(c[mp] ?? 0) < 0 ? 'bad' : ''}`}><b>{rub(c[mp])}</b><span className="fin-pct">{sub(mp)}</span></td>
       ))}
     </tr>
   );
@@ -135,140 +171,195 @@ export function ItogiTab() {
   const tax = (fin('vat', 'total') ?? 0) + (fin('usn', 'total') ?? 0);
   if (tax && revT) takeaways.push(`Налоги — ${pct(tax / revT)} выручки`);
   if (np !== null && revT) takeaways.push(`Чистыми — ${pct(np / revT)}`);
+  const title = isRange ? `${dmy(rOk?.from ?? fromV)} – ${dmy(rOk?.to ?? toV)}` : `${mode === 'ytd' ? `Январь–${MONTHS[sel - 1]}` : cap(MONTHS[sel - 1])} ${data.year}`;
 
   return (
     <div className="fin-col">
-      <div className="fin-bar">
+      <div className="fin-bar fin-itogi-bar">
         <div className="fin-month">
-          <button className="btn btn-sm" disabled={sel <= 1} onClick={() => setM(sel - 1)} aria-label="Прошлый месяц"><CaretLeftIcon /></button>
-          <h2>{ytd ? `Январь–${MONTHS[sel - 1]}` : cap(MONTHS[sel - 1])} {data.year}</h2>
-          <button className="btn btn-sm" disabled={sel >= maxM} onClick={() => setM(sel + 1)} aria-label="Следующий месяц"><CaretRightIcon /></button>
+          {!isRange && <button className="btn btn-sm" disabled={sel <= 1} onClick={() => setM(sel - 1)} aria-label="Прошлый месяц"><CaretLeftIcon /></button>}
+          <h2>{title}</h2>
+          {!isRange && <button className="btn btn-sm" disabled={sel >= maxM} onClick={() => setM(sel + 1)} aria-label="Следующий месяц"><CaretRightIcon /></button>}
         </div>
-        <div className="fin-seg"><button className={!ytd ? 'on' : ''} onClick={() => setYtd(false)}>Месяц</button><button className={ytd ? 'on' : ''} onClick={() => setYtd(true)}>С начала года</button></div>
-        <button className="btn btn-sm" disabled={busy} onClick={() => void reload('/api/finance/report?force=1')} title="Перечитать отчёт финансиста сейчас"><ArrowClockwiseIcon className={busy ? 'spin' : ''} /> Обновить</button>
+        <div className="fin-seg">
+          <button className={mode === 'month' ? 'on' : ''} onClick={() => setMode('month')}>Месяц</button>
+          <button className={mode === 'ytd' ? 'on' : ''} onClick={() => setMode('ytd')}>С начала года</button>
+          <button className={isRange ? 'on' : ''} onClick={() => setRange(fromV, toV)}>Свой период</button>
+        </div>
+        <button className="btn btn-sm" disabled={busy} onClick={() => void reload('/api/finance/report?force=1')} title="Перечитать отчёт финансиста сейчас"><ArrowClockwiseIcon className={busy || rngBusy ? 'spin' : ''} /> Обновить</button>
+        <div className={`fin-range ${isRange ? 'on' : ''}`}>
+          <span>с</span><input className="input" type="date" min={minD} max={maxD} value={fromV} onChange={e => { if (e.target.value) setRange(e.target.value, toV); }} aria-label="Начало периода" />
+          <span>по</span><input className="input" type="date" min={minD} max={maxD} value={toV} onChange={e => { if (e.target.value) setRange(fromV, e.target.value); }} aria-label="Конец периода" />
+        </div>
       </div>
       <SrcLine apiAt={apiTo} finAt={finChanged} />
       {data.error && <div className="fin-alert">Отчёт финансиста сейчас не читается ({data.error}) — показана копия от {atText(data.readAt)}.</div>}
       {data.missing.length > 0 && <div className="fin-alert">В отчёте финансиста не нашёл пункты: {data.missing.join(', ')}. Возможно, их переименовали.</div>}
       {data.failed.length > 0 && <div className="fin-alert">Не прочитано: {data.failed.join('; ')}.</div>}
-      {finEmpty && !ytd && <div className="fin-ok">За этот месяц финансист ещё не внёс отчёт — показываем только заказы и выручку.</div>}
+      {isRange && rngErr && <div className="fin-alert">Период не посчитан: {rngErr}</div>}
+      {isRange && rng && !rng.ok && <div className="fin-alert">Период не посчитан: {rng.error}</div>}
+      {rOk && rOk.failed.length > 0 && <div className="fin-alert">Не прочитано: {rOk.failed.join('; ')}.</div>}
+      {finEmpty && <div className="fin-ok">За этот месяц финансист ещё не внёс отчёт — показываем только заказы и выручку.</div>}
+      {partial.length > 0 && <div className="fin-ok">Прибыль финансист ведёт по месяцам. За неполный {partial.join(', ')} она взята долей по дням — это оценка; продажи — точно за выбранные даты.</div>}
+      {notIn.length > 0 && <div className="fin-ok">За {notIn.join(', ')} финансист ещё не внёс прибыль — в периоде её нет, продажи есть.</div>}
 
-      <div className="card">
-        <div className="fin-scroll">
+      <div className={`card ${isRange && rngBusy ? 'fin-loading' : ''}`}>
+        <div className="fin-scroll fin-white">
           <table className="fin-table fin-sum-table">
             <thead><tr><th>Показатель</th>
-              <th className="r mp" style={{ ['--mp' as string]: C.wb }}>WB</th><th className="r mp" style={{ ['--mp' as string]: C.ozon }}>Ozon</th><th className="r mp all" style={{ ['--mp' as string]: C.total }}>Всего</th></tr></thead>
+              <th className="c mp" style={{ ['--mp' as string]: C.wb }}>WB</th><th className="c mp" style={{ ['--mp' as string]: C.ozon }}>Ozon</th><th className="c mp all" style={{ ['--mp' as string]: C.total }}>Всего</th></tr></thead>
             <tbody>
-              <tr className="fin-grp"><td colSpan={4}>Продажи{isCur && !ytd ? ' — на сегодня' : ''}</td></tr>
-              {row3('Заказы', ordersRub.cell, mp => ordersCnt.cell[mp] === null ? '' : `${nf0.format(ordersCnt.cell[mp]!)} шт`, `источник: ${ordersRub.src}`)}
-              {row3('Выручка после возвратов', rev.cell, mp => share(rev.cell[mp], rev.cell.total), `до СПП · источник: ${rev.src}`)}
-              {row3('Выручка после СПП', revB.cell, mp => share(revB.cell[mp], rev.cell[mp]) && `${share(revB.cell[mp], rev.cell[mp])} от выручки`, `сколько заплатили покупатели — база налога · ${revB.src}`)}
-              <tr className="fin-grp"><td colSpan={4}>Прибыль — отчёт финансиста{finChanged ? `, менялся ${ddmm(finChanged.slice(0, 10))}` : ''}</td></tr>
-              {profit.map(p => { const c = finCell(p.k), u = unalloc(c); return <Fragment key={p.k}>{row3(p.l, c, mp => (share(c[mp], finRev[mp]) && `${share(c[mp], finRev[mp])} выручки`) + (mp === 'total' && Math.abs(u) > 1000 ? ` · общие ${rub(u)}` : ''), p.hint, p.key ? 'key' : '')}</Fragment>; })}
+              <tr className="fin-grp"><td colSpan={4}>Продажи{isCur && mode === 'month' ? ' — на сегодня' : ''}</td></tr>
+              {row3('Заказы', ordersRub.cell, mp => ordersCnt.cell[mp] === null ? '' : `${nf0.format(ordersCnt.cell[mp]!)} шт`, `все заказы, включая будущие отмены · ${ordersRub.src}`)}
+              {row3('Выручка после возвратов', rev.cell, mp => share(rev.cell[mp], rev.cell.total) && `${share(rev.cell[mp], rev.cell.total)} всей выручки`, `по цене продавца, до СПП и скидок площадки · ${rev.src}`)}
+              {row3('Выручка после СПП', revB.cell, mp => share(revB.cell[mp], rev.cell[mp]) && `${share(revB.cell[mp], rev.cell[mp])} от выручки до СПП`, `сколько заплатили покупатели — база налога · ${revB.src}`)}
+              <tr className="fin-grp"><td colSpan={4}>Прибыль — отчёт финансиста{finChanged ? `, менялся ${ddmm(finChanged.slice(0, 10))}` : ''} · проценты — от выручки после возвратов (до СПП)</td></tr>
+              {profit.slice(0, 2).map(p => { const c = finCell(p.k); return <Fragment key={p.k}>{row3(p.l, c, mp => share(c[mp], finRev[mp]) && `${share(c[mp], finRev[mp])} от выручки`, p.hint)}</Fragment>; })}
+              {Math.abs(common) > 1000 && (
+                <tr className="fin-common"><td><span className="fin-rl">Общие расходы компании</span><span className="fin-pct">зарплаты, офис и другое — финансист не делит их между WB и Ozon, поэтому они есть только во «Всего»</span></td>
+                  <td className="c muted">—</td><td className="c muted">—</td>
+                  <td className={`c all ${common < 0 ? 'bad' : ''}`}><b>{rub(common)}</b><span className="fin-pct">{share(common, finRev.total) && `${share(common, finRev.total)} от выручки`}</span></td></tr>
+              )}
+              {profit.slice(2).map(p => { const c = finCell(p.k); return <Fragment key={p.k}>{row3(p.l, c, mp => share(c[mp], finRev[mp]) && `${share(c[mp], finRev[mp])} от выручки`, p.hint, p.key ? 'key' : '')}</Fragment>; })}
               <tr className="fin-grp"><td colSpan={4}>Распределение — по бизнесу целиком</td></tr>
               {([['Дивиденды Дмитрия', divD], ['Дивиденды Александра', divA], ['Нераспределённая прибыль', ret]] as Array<[string, number | null]>).map(([l, v]) => (
-                <tr key={l}><td><span className="fin-rl">{l}</span></td><td className="r muted">—</td><td className="r muted">—</td>
-                  <td className={`r all ${(v ?? 0) < 0 ? 'bad' : ''}`}><b>{rub(v)}</b><span className="fin-pct">{share(v, np) && `${share(v, np)} чистой прибыли`}</span></td></tr>
+                <tr key={l}><td><span className="fin-rl">{l}</span></td><td className="c muted">—</td><td className="c muted">—</td>
+                  <td className={`c all ${(v ?? 0) < 0 ? 'bad' : ''}`}><b>{rub(v)}</b><span className="fin-pct">{share(v, np) && `${share(v, np)} чистой прибыли`}</span></td></tr>
               ))}
             </tbody>
           </table>
         </div>
         {takeaways.length > 0 && <div className="fin-takeaways">{takeaways.join(' · ')}</div>}
-        <div className="muted fin-note">«Всего» продаж — сумма WB и Ozon (второй кабинет Ozon входит в Ozon); «Всего» прибыли — итог финансиста: в нём и общие расходы, не разнесённые по площадкам (ФОТ, косвенные), — они подписаны «общие». Проценты прибыли — от выручки финансиста по той же площадке. Пункты отчёта ищутся по названиям, поэтому новые строки у финансиста ничего не ломают.</div>
+        <div className="muted fin-note">Все проценты прибыли считаются от выручки после возвратов (по цене продавца, до СПП) той же площадки — так её ведёт финансист. По WB и Ozon прибыль показана до общих расходов компании; во «Всего» общие расходы уже вычтены, поэтому «Всего» меньше, чем WB + Ozon. Пункты отчёта ищутся по названиям, поэтому новые строки у финансиста ничего не ломают.</div>
       </div>
     </div>
   );
 }
 
 // ═══ Рост ═══════════════════════════════════════════════════════════════════
-type GrowthMetric = 'rev' | 'orders' | 'mp' | 'ebitda' | 'np' | 'equity' | 'mpPct';
-const G_LABEL: Record<GrowthMetric, string> = { rev: 'Выручка', orders: 'Заказы, ₽', mp: 'Маржа', ebitda: 'EBITDA', np: 'Чистая прибыль', equity: 'Свои деньги', mpPct: 'Маржа, %' };
+type GrowthMetric = 'rev' | 'orders' | 'mp' | 'ebitda' | 'np' | 'equity' | 'mpPct' | 'all';
+type OneMetric = Exclude<GrowthMetric, 'all'>;
+const G_LABEL: Record<GrowthMetric, string> = { rev: 'Выручка', orders: 'Заказы, ₽', mp: 'Маржа', ebitda: 'EBITDA', np: 'Чистая прибыль', equity: 'Свои деньги', mpPct: 'Маржа, %', all: 'Всё вместе' };
+const ALL_SERIES: Array<{ k: OneMetric; c: string }> = [
+  { k: 'orders', c: '#94a3b8' }, { k: 'rev', c: '#121820' }, { k: 'mp', c: '#7c3aed' }, { k: 'np', c: '#16a34a' }, { k: 'equity', c: '#0891b2' },
+];
+const HORIZONS = [6, 12, 18] as const;
 
 export function GrowthTab() {
   const plan = useLoad<PlanResp>('/api/finance/plan');
   const rep = useLoad<ReportResp>('/api/finance/report');
   const [metric, setMetric] = useState<GrowthMetric>('rev');
   const [split, setSplit] = useState(false);
+  const [horizon, setHorizon] = useState<number>(12);
   const err = plan.err || rep.err;
   if (err) return <div className="fin-alert">Цифры не загрузились: {err}</div>;
   if (!plan.data || !rep.data) return <div className="card muted">Считаю рост…</div>;
   if (!plan.data.ok || !rep.data.ok) return <div className="fin-alert">Отчёт финансиста не прочитан: {plan.data.error ?? rep.data.error}</div>;
   const p = plan.data, r = rep.data;
-  const isPct = metric === 'mpPct';
+  const isAll = metric === 'all';
+  const km: OneMetric = isAll ? 'rev' : metric;
+  const isPct = km === 'mpPct';
   const canSplit = ['rev', 'orders', 'mp', 'ebitda', 'np'].includes(metric);
   const finKey: Record<string, RepMetric> = { rev: 'revenue', orders: 'ordersRub', mp: 'margin', ebitda: 'ebitda', np: 'netProfit' };
-  const factOf = (h: MonthPL, mp?: 'wb' | 'ozon'): number | null => {
+  const factOf = (h: MonthPL, met: OneMetric, mp?: 'wb' | 'ozon'): number | null => {
     const mm = Number(h.ym.slice(5, 7));
-    if (metric === 'equity') {
+    if (met === 'equity') {
       const pts = p.bs.filter(b => b.date.slice(0, 7) === h.ym || b.date.slice(0, 7) === nextYm(h.ym));
       const after = p.bs.find(b => b.date >= `${nextYm(h.ym)}-01`); return (after ?? pts.slice(-1)[0])?.equity ?? null;
     }
-    if (metric === 'mpPct') return h.rev ? h.mp / h.rev : null;
-    const v = mp ? r.months[mm]?.[mp]?.[finKey[metric]] : r.months[mm]?.total?.[finKey[metric]];
+    if (met === 'mpPct') return h.rev ? h.mp / h.rev : null;
+    const v = mp ? r.months[mm]?.[mp]?.[finKey[met]] : r.months[mm]?.total?.[finKey[met]];
     return v ?? null;
   };
-  const planVal = (row: { rev: number; mp: number; ebitda: number; np: number; equity: number } | undefined): number | null => {
+  const planVal = (row: { rev: number; mp: number; ebitda: number; np: number; equity: number } | undefined, met: OneMetric): number | null => {
     if (!row) return null;
-    if (metric === 'mpPct') return row.rev ? row.mp / row.rev : null;
-    if (metric === 'orders') return null;
-    return (row as any)[metric] ?? null;
+    if (met === 'mpPct') return row.rev ? row.mp / row.rev : null;
+    if (met === 'orders') return null;
+    return (row as any)[met] ?? null;
   };
   const data: any[] = p.hist.map(h => {
-    const pl = p.planOf[h.ym];
-    return {
-      ym: h.ym, x: ymLabel(h.ym), partial: !!h.partial,
-      fact: split && canSplit ? null : factOf(h), wb: split ? factOf(h, 'wb') : null, ozon: split ? factOf(h, 'ozon') : null,
-      plan: planVal(pl as any),
-    };
+    const o: any = { ym: h.ym, x: ymLabel(h.ym), partial: !!h.partial };
+    // неполный текущий месяц на общем графике дал бы ложный провал — его там нет
+    if (isAll) { for (const sr of ALL_SERIES) o[sr.k] = h.partial ? null : factOf(h, sr.k); return o; }
+    o.fact = split && canSplit ? null : factOf(h, km);
+    o.wb = split ? factOf(h, km, 'wb') : null; o.ozon = split ? factOf(h, km, 'ozon') : null;
+    o.plan = planVal(p.planOf[h.ym] as any, km);
+    return o;
   });
-  for (const row of p.rows.base.slice(0, 6)) {
+  const fcRows = p.rows.base.slice(0, horizon);
+  for (const row of fcRows) {
+    const o: any = { ym: row.ym, x: ymLabel(row.ym) };
+    if (isAll) { for (const sr of ALL_SERIES) o[`fc_${sr.k}`] = planVal(row, sr.k); data.push(o); continue; }
     const lo = p.rows.low.find(x => x.ym === row.ym), hi = p.rows.high.find(x => x.ym === row.ym);
-    const v = planVal(row), vl = planVal(lo), vh = planVal(hi);
-    data.push({ ym: row.ym, x: ymLabel(row.ym), fc: v, band: vl !== null && vh !== null ? [Math.min(vl, vh), Math.max(vl, vh)] : null });
+    const v = planVal(row, km), vl = planVal(lo, km), vh = planVal(hi, km);
+    o.fc = v; o.band = vl !== null && vh !== null ? [Math.min(vl, vh), Math.max(vl, vh)] : null;
+    data.push(o);
+  }
+  // прогноз продолжает линию от последнего закрытого месяца — без разрыва
+  const lastHist = data.slice(0, p.hist.length).reverse().find(d => !d.partial);
+  if (lastHist) {
+    if (isAll) { for (const sr of ALL_SERIES) if (sr.k !== 'orders') lastHist[`fc_${sr.k}`] = lastHist[sr.k]; }
+    // за неполным месяцем линия прогноза не тянется от прошлого — иначе она «перепрыгивает» его
+    else if (!split && lastHist.fact !== null && lastHist === data[p.hist.length - 1]) lastHist.fc = lastHist.fact;
   }
   const closed = p.hist.filter(h => !h.partial);
   const last = closed.slice(-1)[0], prev = closed.slice(-2)[0];
-  const lastV = last ? factOf(last) : null, prevV = prev ? factOf(prev) : null;
-  const lastPlan = last ? planVal(p.planOf[last.ym] as any) : null;
+  const lastV = last ? factOf(last, km) : null, prevV = prev ? factOf(prev, km) : null;
+  const lastPlan = last ? planVal(p.planOf[last.ym] as any, km) : null;
   const fmt = (v: number | null) => (isPct ? pct(v) : mln(v));
   const order = { r: 0, y: 1, g: 2 } as const;
   const word = { g: 'норма', y: 'внимание', r: 'плохо' } as const;
+  const names: Record<string, string> = { fact: 'Факт', wb: 'WB', ozon: 'Ozon', plan: 'План', fc: 'Прогноз', band: 'Коридор' };
+  for (const sr of ALL_SERIES) { names[sr.k] = G_LABEL[sr.k]; names[`fc_${sr.k}`] = `${G_LABEL[sr.k]} — прогноз`; }
+  const lastFc = fcRows.slice(-1)[0];
+  const tick = { fontSize: 18, fill: '#374151' };
 
   return (
     <div className="fin-col">
       <div className="fin-bar">
         <div className="fin-seg fin-metric">{(Object.keys(G_LABEL) as GrowthMetric[]).map(k => <button key={k} className={metric === k ? 'on' : ''} onClick={() => setMetric(k)}>{G_LABEL[k]}</button>)}</div>
         {canSplit && <div className="fin-seg"><button className={!split ? 'on' : ''} onClick={() => setSplit(false)}>Всего</button><button className={split ? 'on' : ''} onClick={() => setSplit(true)}>WB и Ozon</button></div>}
+        <div className="fin-seg"><span className="fin-seg-l">Прогноз на</span>{HORIZONS.map(h => <button key={h} className={horizon === h ? 'on' : ''} onClick={() => setHorizon(h)}>{h} мес.</button>)}</div>
       </div>
-      <SrcLine finAt={r.changedAt[Number(r.today.slice(5, 7))] ?? r.readAt} extra="План — пунктир, пересчитывается в начале месяца по факту; полоса — от осторожного до смелого варианта." />
-      <div className="fin-kpis">
-        <div className="fin-kpi"><span className="l">{last ? cap(MONTHS[Number(last.ym.slice(5, 7)) - 1]) : 'Прошлый месяц'}</span><b>{fmt(lastV)}</b><span className="n">последний закрытый месяц</span></div>
-        <div className="fin-kpi"><span className="l">К месяцу раньше</span><b className={lastV !== null && prevV !== null && lastV < prevV ? 'bad' : 'good'}>{lastV !== null && prevV ? (isPct ? `${((lastV - prevV) * 100).toFixed(1).replace('.', ',')} п.п.` : `${lastV >= prevV ? '+' : '−'}${Math.abs(Math.round((lastV / prevV - 1) * 100))} %`) : '—'}</b><span className="n">{prev ? MONTHS[Number(prev.ym.slice(5, 7)) - 1] : ''}: {fmt(prevV)}</span></div>
-        <div className="fin-kpi"><span className="l">К плану</span><b>{lastV !== null && lastPlan ? (isPct ? `${((lastV - lastPlan) * 100).toFixed(1).replace('.', ',')} п.п.` : `${Math.round(lastV / lastPlan * 100)} %`) : '—'}</b><span className="n">{lastPlan ? `план ${fmt(lastPlan)}` : 'план ведём с декабря 2026'}</span></div>
+      <SrcLine finAt={r.changedAt[Number(r.today.slice(5, 7))] ?? r.readAt} extra="Прогноз — пунктир, пересчитывается в начале каждого месяца по факту; полоса — от осторожного до смелого варианта." />
+      <div className="fin-kpis big">
+        <div className="fin-kpi"><span className="l">{last ? cap(MONTHS[Number(last.ym.slice(5, 7)) - 1]) : 'Прошлый месяц'}{isAll ? ' · выручка' : ''}</span><b>{fmt(lastV)}</b><span className="n">последний закрытый месяц</span></div>
+        <div className="fin-kpi"><span className="l">К месяцу раньше</span><b className={lastV !== null && prevV !== null && lastV < prevV ? 'bad' : 'good'}>{lastV !== null && prevV ? (isPct ? `${((lastV - prevV) * 100).toFixed(1).replace('.', ',')} п.п.` : `${lastV >= prevV ? '+' : '−'}${Math.abs(Math.round((lastV / prevV - 1) * 100))} %`) : '—'}</b><span className="n">{prev ? `${cap(MONTHS[Number(prev.ym.slice(5, 7)) - 1])} — ${fmt(prevV)}` : ''}</span></div>
+        <div className="fin-kpi"><span className="l">Выполнение плана</span><b>{lastV !== null && lastPlan ? (isPct ? `${((lastV - lastPlan) * 100).toFixed(1).replace('.', ',')} п.п.` : `${Math.round(lastV / lastPlan * 100)} %`) : 'пока нет'}</b><span className="n">{lastPlan ? `факт ÷ план, план был ${fmt(lastPlan)}` : 'сайт запоминает план с декабря 2026: первое сравнение — за январь 2027, в начале февраля'}</span></div>
       </div>
       <div className="card">
-        <h2>Динамика: {G_LABEL[metric].toLowerCase()}</h2>
+        <h2>Динамика: {G_LABEL[metric].toLowerCase()}{lastFc ? ` · прогноз на ${horizon} мес., по ${MON3[Number(lastFc.ym.slice(5, 7)) - 1]} ${lastFc.ym.slice(0, 4)}` : ''}</h2>
         <div className="fin-chart">
-          <ResponsiveContainer width="100%" height={360}>
-            <ComposedChart data={data} margin={{ top: 16, right: 16, bottom: 0, left: 0 }}>
-              <defs><pattern id="finHatch" width="6" height="6" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><rect width="6" height="6" fill="#d7dde5" /><line x1="0" y1="0" x2="0" y2="6" stroke="#9aa5b1" strokeWidth="2" /></pattern></defs>
-              <CartesianGrid stroke="#e9edf2" vertical={false} />
-              <XAxis dataKey="x" tick={{ fontSize: 15 }} tickLine={false} axisLine={false} />
-              <YAxis tick={{ fontSize: 15 }} width={64} tickLine={false} axisLine={false} tickFormatter={isPct ? (v: number) => `${Math.round(v * 100)} %` : axisMln} label={isPct ? undefined : { value: 'млн ₽', angle: -90, position: 'insideLeft', fontSize: 15 }} />
-              <Tooltip {...tip} formatter={(v: any, n: string) => [Array.isArray(v) ? `${fmt(v[0])} – ${fmt(v[1])}` : fmt(v), ({ fact: 'Факт', wb: 'WB', ozon: 'Ozon', plan: 'План', fc: 'Прогноз', band: 'Коридор' } as any)[n] ?? n]} />
-              <ReferenceLine y={0} stroke="#c62828" strokeWidth={1} />
-              <Area dataKey="band" stroke="none" fill={C.total} fillOpacity={0.1} isAnimationActive={false} />
-              {!split && <Bar dataKey="fact" barSize={26} radius={[4, 4, 0, 0]} fill={C.total}>
-                {data.map((d, i) => <Cell key={i} fill={d.partial ? 'url(#finHatch)' : (d.fact ?? 0) < 0 ? '#c62828' : C.total} />)}
-              </Bar>}
-              {split && <Line dataKey="wb" stroke={C.wb} strokeWidth={2.5} dot={{ r: 3 }} connectNulls />}
-              {split && <Line dataKey="ozon" stroke={C.ozon} strokeWidth={2.5} dot={{ r: 3 }} connectNulls />}
-              <Line dataKey="plan" stroke="#6b7280" strokeWidth={2} strokeDasharray="6 5" dot={false} connectNulls />
-              <Line dataKey="fc" stroke={C.total} strokeWidth={2} strokeDasharray="6 5" dot={{ r: 3 }} connectNulls />
+          <ResponsiveContainer width="100%" height={480}>
+            <ComposedChart data={data} margin={{ top: 20, right: 20, bottom: 4, left: 8 }}>
+              <defs><pattern id="finHatch" width="7" height="7" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><rect width="7" height="7" fill="#cfd6e0" /><line x1="0" y1="0" x2="0" y2="7" stroke="#64748b" strokeWidth="3" /></pattern></defs>
+              <CartesianGrid stroke="#d5dbe4" vertical={false} />
+              <XAxis dataKey="x" tick={tick} tickLine={false} axisLine={{ stroke: '#9aa5b1' }} interval="preserveStartEnd" minTickGap={8} />
+              <YAxis tick={tick} width={72} tickLine={false} axisLine={false} tickFormatter={isPct ? (v: number) => `${Math.round(v * 100)} %` : axisMln} label={isPct ? undefined : { value: 'млн ₽', angle: -90, position: 'insideLeft', fontSize: 18, fill: '#374151' }} />
+              <Tooltip {...tip} formatter={(v: any, n: string) => [Array.isArray(v) ? `${fmt(v[0])} – ${fmt(v[1])}` : fmt(v), names[n] ?? n]} />
+              <ReferenceLine y={0} stroke="#c62828" strokeWidth={1.5} />
+              {isAll ? ALL_SERIES.map(sr => (
+                <Fragment key={sr.k}>
+                  <Line dataKey={sr.k} stroke={sr.c} strokeWidth={4} dot={{ r: 5, fill: sr.c }} connectNulls />
+                  {sr.k !== 'orders' && <Line dataKey={`fc_${sr.k}`} stroke={sr.c} strokeWidth={3} strokeDasharray="8 6" dot={false} connectNulls />}
+                </Fragment>
+              )) : <>
+                <Area dataKey="band" stroke="none" fill={C.total} fillOpacity={0.12} isAnimationActive={false} />
+                {!split && <Bar dataKey="fact" maxBarSize={52} radius={[5, 5, 0, 0]} fill={C.total}>
+                  {data.map((d, i) => <Cell key={i} fill={d.partial ? 'url(#finHatch)' : (d.fact ?? 0) < 0 ? '#c62828' : C.total} />)}
+                </Bar>}
+                {split && <Line dataKey="wb" stroke={C.wb} strokeWidth={4} dot={{ r: 5 }} connectNulls />}
+                {split && <Line dataKey="ozon" stroke={C.ozon} strokeWidth={4} dot={{ r: 5 }} connectNulls />}
+                <Line dataKey="plan" stroke="#6b7280" strokeWidth={3} strokeDasharray="8 6" dot={false} connectNulls />
+                <Line dataKey="fc" stroke={C.total} strokeWidth={3} strokeDasharray="8 6" dot={{ r: 4 }} connectNulls />
+              </>}
             </ComposedChart>
           </ResponsiveContainer>
         </div>
-        <div className="muted fin-note">Столбцы — факт финансиста, штриховка — месяц ещё не закрыт. Серый пунктир — план, каким он был в начале месяца; чёрный пунктир с полосой — прогноз на полгода вперёд.{metric === 'orders' ? ' Для заказов план не считается.' : ''}</div>
+        {isAll && <div className="fin-legend big">{ALL_SERIES.map(sr => <span key={sr.k}><i style={{ background: sr.c }} />{G_LABEL[sr.k].replace(', ₽', '')}</span>)}<span className="muted">сплошная — факт, пунктир — прогноз</span></div>}
+        <div className="muted fin-note">{isAll
+          ? 'Все показатели на одной шкале в млн ₽. Заказы — все оформленные заказы, выручка — после возвратов, маржа и прибыль — из отчёта финансиста, свои деньги — собственный капитал по балансу на начало следующего месяца. Для заказов прогноза нет; текущий неполный месяц здесь не показан.'
+          : `Столбцы — факт финансиста, штриховка — месяц ещё не закрыт. Серый пунктир — план, каким он был в начале месяца; чёрный пунктир с полосой — прогноз на ${horizon} мес. вперёд (модель считает до 18 месяцев).${metric === 'orders' ? ' Для заказов прогноз не считается.' : ''}`}</div>
       </div>
       <div className="card">
         <h2>Диагностика роста</h2>
@@ -314,6 +405,7 @@ export function BalanceTab() {
   }
   const in12 = data.rows.base[11];
   const peakDebt = Math.max(...data.rows.base.map(r => r.credits + r.investors), b.credits + b.investors);
+  const peakRow = data.rows.base.find(r => r.credits + r.investors >= peakDebt);
   const evRows = data.rows.base.filter(r => r.events.length);
 
   return (
@@ -321,7 +413,7 @@ export function BalanceTab() {
       <SrcLine finAt={null} extra={`Баланс финансиста на ${ddmm(b.date)}.${b.date.slice(0, 4)} (лист «BS»). План пересчитывается по факту в начале каждого месяца.`} />
       <div className="card fin-bal-top">
         <div className="fin-donut">
-          <ResponsiveContainer width="100%" height={300}>
+          <ResponsiveContainer width="100%" height={420}>
             <PieChart>
               <Pie data={parts} dataKey="v" nameKey="l" innerRadius="62%" outerRadius="96%" paddingAngle={1} startAngle={90} endAngle={-270} isAnimationActive={false}>
                 {parts.map(x => <Cell key={x.k} fill={x.c} />)}
@@ -340,9 +432,9 @@ export function BalanceTab() {
         </div>
       </div>
 
-      <div className="fin-kpis">
+      <div className="fin-kpis big">
         <div className="fin-kpi"><span className="l">Свои деньги через 12 мес.</span><b>{mln(in12?.equity)}</b><span className="n">{in12 ? `${in12.equity >= b.equity ? '+' : '−'}${Math.abs(Math.round((in12.equity / b.equity - 1) * 100))} % · ${ymLabel(in12.ym)}` : ''}</span></div>
-        <div className="fin-kpi"><span className="l">Пик долга по плану</span><b>{mln(peakDebt)}</b><span className="n">кредиты + инвесторы</span></div>
+        <div className="fin-kpi"><span className="l">Пик долга по плану</span><b>{mln(peakDebt)}</b><span className="n">кредиты + инвесторы{peakRow ? ` · ${ymLabel(peakRow.ym)}` : ' · сейчас'}</span></div>
         <div className={`fin-kpi ${data.need ? 'warnk' : ''}`}><span className="l">Нужно привлечь</span><b className={data.need ? 'bad' : 'good'}>{data.need ? mln(data.need.amount) : 'не нужно'}</b><span className="n">{data.need ? `с ${ymLabel(data.need.ym)} денег на счетах меньше ${mln(data.assumptions.minCash)}` : data.needLow ? `в осторожном варианте — ${mln(data.needLow.amount)} с ${ymLabel(data.needLow.ym)}` : 'деньги не падают ниже минимума'}</span></div>
       </div>
 
@@ -353,9 +445,9 @@ export function BalanceTab() {
         <div className="fin-chart">
           <ResponsiveContainer width="100%" height={340}>
             <ComposedChart data={series} margin={{ top: 24, right: 16, bottom: 0, left: 0 }}>
-              <CartesianGrid stroke="#e9edf2" vertical={false} />
-              <XAxis dataKey="x" tick={{ fontSize: 15 }} tickLine={false} axisLine={false} interval="preserveStartEnd" minTickGap={18} />
-              <YAxis tick={{ fontSize: 15 }} width={56} tickLine={false} axisLine={false} tickFormatter={axisMln} label={{ value: 'млн ₽', angle: -90, position: 'insideLeft', fontSize: 15 }} />
+              <CartesianGrid stroke="#d5dbe4" vertical={false} />
+              <XAxis dataKey="x" tick={{ fontSize: 17 }} tickLine={false} axisLine={false} interval="preserveStartEnd" minTickGap={18} />
+              <YAxis tick={{ fontSize: 17 }} width={60} tickLine={false} axisLine={false} tickFormatter={axisMln} label={{ value: 'млн ₽', angle: -90, position: 'insideLeft', fontSize: 15 }} />
               <Tooltip {...tip} formatter={(v: any, n: string) => [Array.isArray(v) ? `${mln(v[0])} – ${mln(v[1])}` : mln(v), ({ equity: 'Свои (факт)', pEquity: 'Свои (план)', debt: 'Долг (факт)', pDebt: 'Долг (план)', band: 'Свои: коридор', stock: 'Товар', pStock: 'Товар (план)', recv: 'Ждём от площадок', pRecv: 'Ждём (план)', cash: 'На счетах', pCash: 'На счетах (план)' } as any)[n] ?? n]} />
               <ReferenceLine y={0} stroke="#c62828" />
               {lastFact && <ReferenceLine x={lastFact.x} stroke="#6b7280" strokeDasharray="3 3" label={{ value: 'сейчас', position: 'top', fontSize: 15, fill: '#6b7280' }} />}
@@ -410,7 +502,7 @@ function Assume({ data, edit, onSaved }: { data: PlanResp; edit: boolean; onSave
     ['stockMonths', 'Запас товара, месяцев продаж', `сейчас ${d.stockMonths}`],
     ['seasonStrength', 'Учитывать сезонность, %', 'история всего год — берём половину'],
   ];
-  const show = (k: keyof typeof f) => k === 'opex' || k === 'minCash' ? rub(Number(f[k])) : k === 'stockMonths' ? f[k] : `${f[k]} %`;
+  const show = (k: keyof typeof f) => k === 'opex' || k === 'minCash' ? rub(Number(f[k])) : k === 'stockMonths' ? f[k].replace('.', ',') : `${f[k].replace('.', ',')} %`;
   const save = async () => {
     setBusy(true); setMsg('');
     try {
@@ -453,21 +545,45 @@ function Assume({ data, edit, onSaved }: { data: PlanResp; edit: boolean; onSave
 }
 
 // ═══ Налоги ═════════════════════════════════════════════════════════════════
+/** Цвет ступени НДС на шкале: светлый — полоса, тёмный — подпись. null — за пределом УСН. */
+const zoneColor = (vat: number | null) => vat === null ? { bg: '#fecaca', fg: '#b91c1c' } : vat <= 0 ? { bg: '#bbf7d0', fg: '#15803d' } : vat <= 5 ? { bg: '#fde68a', fg: '#a16207' } : vat <= 7 ? { bg: '#fdba74', fg: '#c2410c' } : { bg: '#fca5a5', fg: '#b91c1c' };
+const TAX_OPEN_KEY = 'fin.tax.monthsOpen';
+
 export function TaxTab() {
   const { data, err, reload } = useLoad<TaxResp>('/api/finance/tax');
   const [edit, setEdit] = useState(false);
+  const [open, setOpen] = useState(() => { try { return localStorage.getItem(TAX_OPEN_KEY) !== '0'; } catch { return true; } });
+  const toggle = () => {
+    const v = !open; setOpen(v);
+    try { localStorage.setItem(TAX_OPEN_KEY, v ? '1' : '0'); } catch (e) { console.warn('[Налоги] не запомнил, свёрнут ли список:', e); }
+  };
   if (err) return <div className="fin-alert">Налоги не загрузились: {err}</div>;
   if (!data) return <div className="card muted">Считаю налоги…</div>;
   if (!data.ok) return <div className="fin-alert">Не посчитать: {data.error}</div>;
   const s = data.settings;
+  const osno = s.regime === 'osno';
   const curM = Number(data.today.slice(5, 7));
   const doneNow = data.fact.reduce<number>((x, v) => x + (v ?? 0), 0);
-  const scaleMax = Math.max(data.totalBase, ...(s.vatSteps.map(x => x.from)), s.yearLimit ?? 0) * 1.05 || 1;
-  const ticks = [...s.vatSteps.filter(x => x.from > 0 && x.pct > s.vatStartPct).map(x => ({ v: x.from, l: `${mln(x.from, 1)} · НДС ${x.pct} %` })), ...(s.yearLimit ? [{ v: s.yearLimit, l: `${mln(s.yearLimit, 1)} · конец УСН` }] : [])];
+  const scaleMax = (osno ? Math.max(data.totalBase, 1) : Math.max(data.totalBase, ...(s.vatSteps.map(x => x.from)), s.yearLimit ?? 0)) * 1.05 || 1;
+  const pos = (v: number) => Math.max(0, Math.min(100, v / scaleMax * 100));
+  // цветные полосы ступеней: где какой НДС и где кончается УСН
+  const zones: Array<{ from: number; to: number; vat: number | null; label: string }> = (osno
+    ? [{ from: 0, to: scaleMax, vat: s.vatStartPct as number | null, label: `ОСНО · НДС ${s.vatStartPct} %` }]
+    : [
+      ...s.vatSteps.map(st => { const vat = Math.max(st.pct, s.vatStartPct); return { from: st.from, to: Math.min(st.to ?? scaleMax, s.yearLimit ?? scaleMax), vat: vat as number | null, label: vat ? `НДС ${vat} %` : 'без НДС' }; }),
+      ...(s.yearLimit ? [{ from: s.yearLimit, to: scaleMax, vat: null, label: 'конец УСН' }] : []),
+    ]).filter(z => z.to > z.from)
+    // соседние полосы с одной ставкой (0–20 млн при НДС 5 % с начала года) — одной полосой
+    .reduce<Array<{ from: number; to: number; vat: number | null; label: string }>>((acc, z) => { const p = acc[acc.length - 1]; if (p && p.vat === z.vat) p.to = z.to; else acc.push({ ...z }); return acc; }, []);
+  const ticks = osno ? [] : [
+    ...s.vatSteps.filter(x => x.from > 0 && x.pct > s.vatStartPct).map(x => ({ v: x.from, l: `${mln(x.from, 1)} — НДС ${x.pct} %`, c: zoneColor(x.pct).fg })),
+    ...(s.yearLimit ? [{ v: s.yearLimit, l: `${mln(s.yearLimit, 1)} — конец УСН`, c: zoneColor(null).fg }] : []),
+  ];
   const next = data.crossings[0];
   const daysTo = next ? Math.round((Date.parse(next.date) - Date.parse(data.today)) / 86_400_000) : null;
   const curVat = data.months[curM - 1]?.vatPct ?? s.vatStartPct;
   const tot = data.months.reduce((x, m) => ({ usn: x.usn + m.usn, vat: x.vat + m.vat, pu: x.pu + (m.planUsn ?? 0), pv: x.pv + (m.planVat ?? 0) }), { usn: 0, vat: 0, pu: 0, pv: 0 });
+  const split = (u: number, v: number) => (osno ? `НДС ${nf0.format(Math.round(v))}` : `УСН ${nf0.format(Math.round(u))} · НДС ${nf0.format(Math.round(v))}`);
 
   return (
     <div className="fin-col">
@@ -475,91 +591,108 @@ export function TaxTab() {
         <span className={`fin-src-tag ${data.source[curM - 1] === 'api' ? 'api' : 'fin'}`}><i />{cap(MONTHS[curM - 1])}: {data.source[curM - 1] === 'api' ? 'из кабинетов WB и Ozon' : 'из отчёта финансиста (данные кабинетов ещё догружаются)'}{data.doneDay ? `, по ${data.doneDay}.${String(curM).padStart(2, '0')}` : ''}</span>
         <span>База налога — сколько заплатили покупатели (цена после СПП) за выкупленный товар минус возвраты; отмены не входят. Закрытые месяцы — из отчёта финансиста.</span>
       </div>
-      {next && daysTo !== null ? (
+      {next && daysTo !== null && (
         <div className={daysTo <= s.warnDays || next.date.slice(0, 4) === data.today.slice(0, 4) ? 'fin-alert big' : 'fin-ok big'}>
           При таком темпе с учётом сезонности выручка перейдёт <b>{mln(next.amount, 1)}</b> примерно <b>{ddmm(next.date)}.{next.date.slice(0, 4)}</b> (через {daysTo} дн.) — {next.pct !== undefined ? `со следующего месяца НДС ${next.pct} %` : 'дальше УСН применять нельзя'}. Цены и договоры стоит пересчитать заранее.
         </div>
-      ) : <div className="fin-ok big">До следующего порога в этом году не дойдём: прогноз на год — {mln(data.totalBase, 1)}. Сейчас НДС {curVat} %, УСН {s.usnPct} %.</div>}
+      )}
+
+      <div className="card fin-rates">
+        <div className="fin-bar fin-bar-sp"><h2>Наши налоги — ставки и пороги</h2><button className="btn btn-sm" onClick={() => setEdit(!edit)}>{edit ? 'Свернуть' : 'Изменить'}</button></div>
+        {edit ? <TaxForm s={s} onSaved={() => { setEdit(false); void reload(); }} /> : (
+          <div className="fin-tiles">
+            <div><span>Система</span><b>{osno ? 'ОСНО' : 'УСН «доходы»'}</b></div>
+            {!osno && <div><span>УСН</span><b>{s.usnPct} %</b></div>}
+            <div style={{ borderTopColor: zoneColor(curVat).fg }}><span>{osno ? 'НДС' : 'НДС сейчас'}</span><b>{curVat} %</b></div>
+            {!osno && s.vatSteps.map((st, i) => <div key={i} style={{ borderTopColor: zoneColor(st.pct).fg }}><span>{mln(st.from, 1)} – {st.to === null ? 'и выше' : mln(st.to, 1)}</span><b>НДС {st.pct} %</b></div>)}
+            {!osno && <div style={{ borderTopColor: zoneColor(null).fg }}><span>Предел УСН за год</span><b>{s.yearLimit ? mln(s.yearLimit, 1) : 'не задан'}</b></div>}
+            <div><span>Предупреждать за</span><b>{s.warnDays} дн.</b></div>
+          </div>
+        )}
+        <div className="muted fin-note">{osno
+          ? 'На ОСНО сайт считает только НДС с выручки после СПП. Налог на прибыль зависит от расходов — его ведёт финансист.'
+          : 'По закону на 2026: до 20 млн — без НДС, 20–272,5 млн — 5 %, 272,5–490,5 млн — 7 % (со следующего месяца после порога), выше 490,5 млн — конец УСН. Поменяются ставки или система (выше УСН, переход на ОСНО) — нажмите «Изменить», впишите новые и сохраните: сайт пересчитает все налоги.'}</div>
+      </div>
 
       <div className="card">
         <h2>Сколько набрали за {data.year} год</h2>
         <div className="fin-tax-meter">
           <div className="bar">
-            <div className="fill" style={{ width: `${Math.min(100, doneNow / scaleMax * 100)}%` }} />
-            <div className="fc" style={{ left: `${Math.min(100, doneNow / scaleMax * 100)}%`, width: `${Math.max(0, Math.min(100, data.totalBase / scaleMax * 100) - doneNow / scaleMax * 100)}%` }} />
-            {ticks.map(t => <span key={t.v} className="fin-tax-tick" style={{ left: `${Math.min(100, t.v / scaleMax * 100)}%` }}><em>{t.l}</em></span>)}
+            {zones.map((z, i) => <div key={i} className={`zone ${i === zones.length - 1 ? 'last' : ''}`} style={{ left: `${pos(z.from)}%`, width: `${pos(z.to) - pos(z.from)}%`, background: zoneColor(z.vat).bg }} />)}
+            <div className="fill" style={{ width: `${pos(doneNow)}%` }} />
+            <div className="fc" style={{ left: `${pos(doneNow)}%`, width: `${Math.max(0, pos(data.totalBase) - pos(doneNow))}%` }} />
+            {ticks.map(t => <span key={t.v} className="fin-tax-tick" style={{ left: `${pos(t.v)}%`, background: t.c }}><em style={{ color: t.c }}>{t.l}</em></span>)}
           </div>
-          <div className="fin-progress-l"><span>Набрано <b>{mln(doneNow, 1)}</b>{data.doneDay ? ` (по ${data.doneDay}.${String(curM).padStart(2, '0')})` : ''}</span><span>Прогноз на год <b>{mln(data.totalBase, 1)}</b></span></div>
+          <div className="fin-tax-zl">{zones.map((z, i) => <span key={i}><i style={{ background: zoneColor(z.vat).bg, borderColor: zoneColor(z.vat).fg }} />{z.label}</span>)}<span><i className="done" />набрано</span><span><i className="fcst" />прогноз до конца года</span></div>
+          <div className="fin-tax-sum">
+            <div><span>Набрано{data.doneDay ? ` по ${data.doneDay}.${String(curM).padStart(2, '0')}` : ''}</span><b>{mln(doneNow, 1)}</b></div>
+            <div><span>Прогноз на год</span><b>{mln(data.totalBase, 1)}</b></div>
+          </div>
         </div>
       </div>
 
       <div className="card">
-        <h2>Налог по месяцам — план и факт</h2>
-        <div className="fin-scroll">
-          <table className="fin-table fin-tax-table">
-            <thead><tr><th>Месяц</th><th className="r">База налога</th><th className="r">НДС</th><th className="r">Налог — план</th><th className="r">Налог — факт</th><th className="r">Разница</th></tr></thead>
-            <tbody>{data.months.map(m => {
-              const plan = m.planUsn !== null && m.planVat !== null ? m.planUsn + m.planVat : null;
-              const fact = m.usn + m.vat;
-              const isFc = m.kind === 'forecast' && m.m >= curM;
-              return (
-                <tr key={m.m} className={isFc ? 'fc' : ''}>
-                  <td><b>{cap(MONTHS[m.m - 1])}</b>{m.kind === 'partial' && <span className="fin-pill fc">неполный</span>}{isFc && <span className="fin-pill plan">прогноз</span>}<span className="fin-pct">{data.source[m.m - 1] === 'api' ? 'из кабинетов' : data.source[m.m - 1] === 'fin' ? 'финансист' : ''}</span></td>
-                  <td className="r">{rub(m.base)}<span className="fin-pct">с начала года {mln(m.cum, 1)}</span></td>
-                  <td className="r">{m.vatPct} %</td>
-                  <td className="r muted">{plan === null ? '—' : rub(plan)}{plan !== null && <span className="fin-pct">УСН {nf0.format(Math.round(m.planUsn!))} · НДС {nf0.format(Math.round(m.planVat!))}</span>}</td>
-                  <td className="r">{isFc ? <span className="muted">{rub(fact)}</span> : <b>{rub(fact)}</b>}<span className="fin-pct">УСН {nf0.format(Math.round(m.usn))} · НДС {nf0.format(Math.round(m.vat))}</span></td>
-                  <td className={`r ${plan !== null && !isFc && fact > plan ? 'bad' : ''}`}>{plan === null || isFc ? '—' : `${fact >= plan ? '+' : '−'}${nf0.format(Math.abs(Math.round(fact - plan)))} ₽`}</td>
-                </tr>
-              );
-            })}
-              <tr className="tot"><td><b>Итого за год</b></td><td className="r"><b>{rub(data.totalBase)}</b></td><td /><td className="r muted">{rub(tot.pu + tot.pv)}</td><td className="r"><b>{rub(tot.usn + tot.vat)}</b><span className="fin-pct">УСН {nf0.format(Math.round(tot.usn))} · НДС {nf0.format(Math.round(tot.vat))}</span></td><td /></tr>
-            </tbody>
-          </table>
-        </div>
-        <div className="muted fin-note">НДС считается «внутри цены»: база × {curVat}/{100 + curVat}; УСН — с базы без НДС (так считает финансист, ноябрь совпал до рубля). План месяца запоминается в его начале; для месяцев до декабря 2026 плана нет. Будущие месяцы — прогноз по темпу и сезонности, в «Всего» за год входят.</div>
-      </div>
-
-      <div className="card">
-        <div className="fin-bar fin-bar-sp"><h2>Ставки и пороги</h2><button className="btn btn-sm" onClick={() => setEdit(!edit)}>{edit ? 'Свернуть' : 'Изменить'}</button></div>
-        {edit ? <TaxForm s={s} onSaved={() => { setEdit(false); void reload(); }} /> : (
-          <div className="fin-assume">
-            <div><span className="muted">УСН</span><b>{s.usnPct} %</b></div>
-            <div><span className="muted">НДС с 1 января</span><b>{s.vatStartPct} %</b></div>
-            {s.vatSteps.map((st, i) => <div key={i}><span className="muted">{mln(st.from, 1)} – {st.to === null ? 'и выше' : mln(st.to, 1)}</span><b>НДС {st.pct} %</b></div>)}
-            <div><span className="muted">Лимит на год</span><b>{s.yearLimit ? mln(s.yearLimit, 1) : 'не задан'}</b></div>
-            <div><span className="muted">Предупреждать за</span><b>{s.warnDays} дн.</b></div>
+        <div className="fin-bar fin-bar-sp"><h2>Налог по месяцам — план и факт</h2><button className="btn btn-sm" onClick={toggle} aria-expanded={open}>{open ? 'Скрыть' : 'Показать'}</button></div>
+        {open ? <>
+          <div className="fin-scroll fin-white">
+            <table className="fin-table fin-tax-table">
+              <thead><tr><th>Месяц</th><th className="c">База налога</th><th className="c">НДС</th><th className="c">Налог — план</th><th className="c">Налог — факт</th><th className="c">Разница</th></tr></thead>
+              <tbody>{data.months.map(m => {
+                const plan = m.planUsn !== null && m.planVat !== null ? m.planUsn + m.planVat : null;
+                const fact = m.usn + m.vat;
+                const isFc = m.kind === 'forecast' && m.m >= curM;
+                const z = zoneColor(m.vatPct);
+                return (
+                  <tr key={m.m} className={isFc ? 'fc' : ''}>
+                    <td><b>{cap(MONTHS[m.m - 1])}</b>{m.kind === 'partial' && <span className="fin-pill fc">неполный</span>}{isFc && <span className="fin-pill plan">прогноз</span>}<span className="fin-pct">{data.source[m.m - 1] === 'api' ? 'из кабинетов' : data.source[m.m - 1] === 'fin' ? 'финансист' : ''}</span></td>
+                    <td className="c">{rub(m.base)}<span className="fin-pct">с начала года {mln(m.cum, 1)}</span></td>
+                    <td className="c"><span className="fin-vat" style={{ background: z.bg, color: z.fg }}>{m.vatPct} %</span></td>
+                    <td className="c muted">{plan === null ? '—' : rub(plan)}{plan !== null && <span className="fin-pct">{split(m.planUsn!, m.planVat!)}</span>}</td>
+                    <td className="c">{isFc ? <span className="muted">{rub(fact)}</span> : <b>{rub(fact)}</b>}<span className="fin-pct">{split(m.usn, m.vat)}</span></td>
+                    <td className={`c ${plan !== null && !isFc && fact > plan ? 'bad' : ''}`}>{plan === null || isFc ? '—' : `${fact >= plan ? '+' : '−'}${nf0.format(Math.abs(Math.round(fact - plan)))} ₽`}</td>
+                  </tr>
+                );
+              })}
+                <tr className="tot"><td><b>Итого за год</b></td><td className="c"><b>{rub(data.totalBase)}</b></td><td /><td className="c muted">{rub(tot.pu + tot.pv)}</td><td className="c"><b>{rub(tot.usn + tot.vat)}</b><span className="fin-pct">{split(tot.usn, tot.vat)}</span></td><td /></tr>
+              </tbody>
+            </table>
           </div>
-        )}
-        <div className="muted fin-note">По закону на 2026: до 20 млн — без НДС, 20–272,5 млн — 5 %, 272,5–490,5 млн — 7 % (со следующего месяца после порога), выше 490,5 млн — конец УСН. Порог можно поменять здесь, если финансист скажет иначе.</div>
+          <div className="muted fin-note">НДС считается «внутри цены»: база × {curVat}/{100 + curVat}{osno ? '' : '; УСН — с базы без НДС (так считает финансист, ноябрь совпал до рубля)'}. План месяца запоминается в его начале; для месяцев до декабря 2026 плана нет. Будущие месяцы — прогноз по темпу и сезонности, в «Итого за год» входят.</div>
+        </> : <div className="muted fin-note">Список скрыт. Налог за год с прогнозом — {rub(tot.usn + tot.vat)} ({split(tot.usn, tot.vat)}).</div>}
       </div>
     </div>
   );
 }
 
 function TaxForm({ s, onSaved }: { s: TaxSettings; onSaved: () => void }) {
+  const [regime, setRegime] = useState<TaxRegime>(s.regime);
   const [usn, setUsn] = useState(String(s.usnPct)); const [vs, setVs] = useState(String(s.vatStartPct));
   const [steps, setSteps] = useState<Array<{ from: string; to: string; pct: string }>>(s.vatSteps.map(x => ({ from: String(x.from / 1e6), to: x.to === null ? '' : String(x.to / 1e6), pct: String(x.pct) })));
   const [lim, setLim] = useState(s.yearLimit ? String(s.yearLimit / 1e6) : ''); const [warn, setWarn] = useState(String(s.warnDays));
   const [msg, setMsg] = useState(''); const [busy, setBusy] = useState(false);
   const num = (v: string) => Number(v.replace(',', '.').replace(/\s/g, ''));
+  const osno = regime === 'osno';
   const save = async () => {
     setBusy(true); setMsg('');
     try {
       const vatSteps: VatStep[] = steps.filter(x => x.from !== '').map(x => ({ from: Math.round(num(x.from) * 1e6), to: x.to === '' ? null : Math.round(num(x.to) * 1e6), pct: num(x.pct) }));
-      await apiPost('/api/finance/tax/settings', { settings: { usnPct: num(usn), vatStartPct: num(vs), vatSteps, yearLimit: lim === '' ? null : Math.round(num(lim) * 1e6), warnDays: num(warn) } });
+      await apiPost('/api/finance/tax/settings', { settings: { regime, usnPct: num(usn), vatStartPct: num(vs), vatSteps, yearLimit: lim === '' ? null : Math.round(num(lim) * 1e6), warnDays: num(warn) } });
       onSaved();
     } catch (e) { setMsg(errText(e)); } finally { setBusy(false); }
   };
   return (
     <div className="fin-col">
-      <div className="fin-assume edit">
-        <label><span className="muted">УСН, %</span><input className="input" inputMode="decimal" value={usn} onChange={e => setUsn(e.target.value)} /></label>
-        <label><span className="muted">НДС с 1 января, %</span><input className="input" inputMode="decimal" value={vs} onChange={e => setVs(e.target.value)} /><span className="fin-pct">по доходу прошлого года</span></label>
-        <label><span className="muted">Лимит на год, млн ₽</span><input className="input" inputMode="decimal" value={lim} onChange={e => setLim(e.target.value)} /></label>
-        <label><span className="muted">Предупреждать за, дней</span><input className="input" inputMode="numeric" value={warn} onChange={e => setWarn(e.target.value)} /></label>
+      <div className="fin-seg wide fin-regime">
+        <button className={!osno ? 'on' : ''} onClick={() => setRegime('usn')}>УСН «доходы» + НДС по ступеням</button>
+        <button className={osno ? 'on' : ''} onClick={() => { setRegime('osno'); if (num(vs) < 20) setVs('22'); }}>ОСНО — общая система</button>
       </div>
-      <div>
+      <div className="fin-assume edit">
+        {!osno && <label><span>УСН, %</span><input className="input" inputMode="decimal" value={usn} onChange={e => setUsn(e.target.value)} /></label>}
+        <label><span>{osno ? 'НДС, %' : 'НДС с 1 января, %'}</span><input className="input" inputMode="decimal" value={vs} onChange={e => setVs(e.target.value)} /><span className="fin-pct">{osno ? 'обычно 22 %' : 'по доходу прошлого года'}</span></label>
+        {!osno && <label><span>Предел УСН за год, млн ₽</span><input className="input" inputMode="decimal" value={lim} onChange={e => setLim(e.target.value)} /></label>}
+        <label><span>Предупреждать за, дней</span><input className="input" inputMode="numeric" value={warn} onChange={e => setWarn(e.target.value)} /></label>
+      </div>
+      {!osno && <div>
         <div className="fin-h3">Ступени НДС (накопленная с 1 января база, млн ₽)</div>
         <div className="fin-tax-steps">
           <span className="muted">от</span><span className="muted">до</span><span className="muted">НДС, %</span><span />
@@ -573,9 +706,8 @@ function TaxForm({ s, onSaved }: { s: TaxSettings; onSaved: () => void }) {
           ))}
         </div>
         <button className="btn btn-sm" onClick={() => setSteps([...steps, { from: '', to: '', pct: '' }])}><PlusIcon /> ступень</button>
-      </div>
-      <div className="fin-bar"><button className="btn btn-primary" disabled={busy} onClick={() => void save()}>{busy ? 'Сохраняю…' : 'Сохранить'}</button>{msg && <span className="bad">{msg}</span>}</div>
+      </div>}
+      <div className="fin-bar fin-center"><button className="btn btn-primary" disabled={busy} onClick={() => void save()}>{busy ? 'Сохраняю…' : 'Сохранить'}</button>{msg && <span className="bad">{msg}</span>}</div>
     </div>
   );
 }
-

@@ -93,6 +93,21 @@ const c7 = y2.crossings.find(c => c.pct === 7);
 assert.ok(c7 && c7.date.startsWith('2026-12'), 'порог 7 % — в декабре');
 assert.equal(y2.months[11].vatPct, 5, 'ставка меняется со следующего месяца после порога');
 assert.equal(TAX_DEFAULTS.yearLimit, 490_500_000);
+// ОСНО: одна ставка НДС без ступеней, без УСН и без порогов
+const so = cleanTaxSettings({ ...s, regime: 'osno', vatStartPct: 22 });
+assert.equal(so.regime, 'osno');
+assert.equal(vatPctFor(300_000_000, so), 22);
+const yo = taxYear(2026, fact, Array(12).fill(60e6), so, '2026-11-16', {}, 15);
+assert.equal(yo.crossings.length, 0);
+assert.equal(yo.months[0].usn, 0);
+assert.equal(cleanTaxSettings({}).regime, 'usn');
+
+// ── Ozon с 01.12.2026: выручка — цена продавца, удержанное сверх неё — в комиссии (прибыль не меняется)
+{
+  const sellerP = 4025, saleA = 2031.53, comm = -20.13;
+  const rev = sellerP, commission = -comm + (rev - saleA);
+  assert.equal(Math.round((rev - commission) * 100) / 100, Math.round((saleA + comm) * 100) / 100, 'выручка − комиссия = как раньше');
+}
 
 // ── план баланса
 const hist: MonthPL[] = Array.from({ length: 11 }, (_, i) => ({

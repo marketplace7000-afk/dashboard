@@ -30,8 +30,11 @@ const setJson = (k: string, v: unknown) => finDb().prepare('INSERT INTO fin_sett
 
 /** Заказы (РНП) и выручка (финистория) по месяцу; null — за месяц данных в кабинетах нет целиком. */
 async function apiMonth(year: number, m: number, today: string): Promise<{ data: ApiMonth; failed: string[] }> {
-  const from = `${year}-${pad(m)}-01`;
-  const end = `${year}-${pad(m)}-${pad(lastDay(year, m))}`;
+  return apiRange(`${year}-${pad(m)}-01`, `${year}-${pad(m)}-${pad(lastDay(year, m))}`, today);
+}
+
+/** То же за любой период (выбор дат в «Итогах», 17.12): null — за период в кабинетах данных нет целиком. */
+async function apiRange(from: string, end: string, today: string): Promise<{ data: ApiMonth; failed: string[] }> {
   const to = end < today ? end : today;
   const failed: string[] = [];
   const empty = (): ApiMp => ({ ordersCnt: null, ordersRub: null, rev: null, revBuyer: null, ordersTo: null, revTo: null });
@@ -138,6 +141,38 @@ export async function reportView(force: boolean) {
 // ─── План баланса и рост ────────────────────────────────────────────────────
 
 export const planInputs = (): PlanInputs => getJson<PlanInputs>('plan_inputs', {});
+/**
+ * «Итоги» за выбранные даты: продажи — из кабинетов за точный период; прибыль финансист ведёт по месяцам,
+ * поэтому для каждого задетого месяца — доля: дни периода внутри внесённых финансистом дней / внесённые дни.
+ * Дни после внесённых финансистом в прибыль не входят (не выдумываем).
+ */
+export async function rangeView(fromIn: string, toIn: string) {
+  const today = mskToday();
+  const isDate = (x: string) => /^\d{4}-\d{2}-\d{2}$/.test(x);
+  if (!isDate(fromIn) || !isDate(toIn)) return { ok: false as const, error: 'даты периода не распознаны', today };
+  let [from, to] = fromIn <= toIn ? [fromIn, toIn] : [toIn, fromIn];
+  if (to > today) to = today;
+  if (from > to) return { ok: false as const, error: 'период ещё не начался', today };
+  const rep = await finReport(false);
+  if (!('pnl' in rep)) return { ok: false as const, error: rep.error, today };
+  const year = rep.year;
+  const share: Record<number, number> = {};
+  const days = (a: string, b: string) => Math.round((Date.parse(b) - Date.parse(a)) / 86_400_000) + 1;
+  for (let m = 1; m <= 12; m++) {
+    const ms = `${year}-${pad(m)}-01`, me = `${year}-${pad(m)}-${pad(lastDay(year, m))}`;
+    const a = from > ms ? from : ms, b = to < me ? to : me;
+    if (a > b) continue;
+    const ym = `${year}-${pad(m)}`;
+    const covered = ym < today.slice(0, 7) ? lastDay(year, m) : (finCoveredDay(rep.changedAt[m], ym) ?? 0);
+    if (!covered || !rep.pnl.filled.includes(m)) { share[m] = 0; continue; }
+    const coveredEnd = `${ym}-${pad(covered)}`;
+    const b2 = b < coveredEnd ? b : coveredEnd;
+    share[m] = a > b2 ? 0 : Math.min(1, days(a, b2) / covered);
+  }
+  const x = await apiRange(from, to, today);
+  return { ok: true as const, today, from, to, year, share, api: x.data, failed: x.failed };
+}
+
 export function savePlanInputs(b: PlanInputs, who: string): PlanInputs {
   const num = (v: unknown, lo: number, hi: number) => { const n = Number(v); return Number.isFinite(n) ? Math.max(lo, Math.min(hi, n)) : undefined; };
   const clean: PlanInputs = {

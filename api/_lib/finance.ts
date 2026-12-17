@@ -987,6 +987,7 @@ export async function handleFinance(parts: string[], method: string, query: any,
       if (a === 'wb') { const m = await import('./financeWb'); return { status: 200, json: { ok: true, state: m.wbState() } }; }
       if (a === 'tpl') return { status: 200, json: { ok: true, blocks: tplAll() } };
       // 17.12: «Итоги», «Рост», «Баланс», «Налоги» — отчёт финансиста + кабинеты (finAnalytics.ts)
+      if (a === 'report' && c === 'range') { const m = await import('./finAnalytics'); return { status: 200, json: await m.rangeView(String(query?.from ?? ''), String(query?.to ?? '')) }; }
       if (a === 'report') { const m = await import('./finAnalytics'); return { status: 200, json: await m.reportView(query?.force === '1') }; }
       if (a === 'plan') { const m = await import('./finAnalytics'); return { status: 200, json: await m.planView() }; }
       if (a === 'tax') { const m = await import('./finAnalytics'); return { status: 200, json: await m.taxView() }; }

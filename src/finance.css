@@ -731,3 +731,105 @@
 .fin-tax-table th:first-child { width: 20%; } .fin-tax-table th:nth-child(3) { width: 8%; } .fin-tax-table th:last-child { width: 13%; }
 .fin-tax-table td.r { white-space: normal; }
 .fin-tax-table td.r b, .fin-tax-table td.r > span:not(.fin-pct) { white-space: nowrap; }
+
+/* ── 17.12 вечер: правки владельца по «Итогам · Росту · Балансу · Налогам» ──────────────
+   во всех разделах «Финансов» блоки на сером фоне (как в «Закупках»), плашки внутри — белые,
+   цифры столбцов по центру, графики и подписи крупнее. */
+.sa.fin .card { background: var(--fin-panel); border: 1px solid var(--fin-panel-b); box-shadow: none; }
+.sa.fin .fin-kpi { background: #f3f5f8; border: 1px solid var(--fin-panel-b); box-shadow: none; }
+.sa.fin .card .fin-kpi { background: #fff; }
+.fin-white { background: #fff; border: 1px solid var(--fin-panel-b); border-radius: 12px; padding: 4px 12px; }
+.fin-table .c { text-align: center; white-space: nowrap; }
+.fin-table th.c { text-align: center; }
+.fin-loading { opacity: .55; transition: opacity .2s; }
+.fin-center { justify-content: center; }
+
+/* Итоги: свой период справа */
+.fin-itogi-bar .fin-range { margin-left: auto; display: inline-flex; align-items: center; gap: 8px; font-size: var(--sa-cap); color: var(--muted);
+  background: #f3f5f8; border: 1px solid var(--fin-panel-b); border-radius: 12px; padding: 6px 10px; }
+.fin-itogi-bar .fin-range.on { border-color: var(--accent); background: var(--accent-soft); color: var(--text); }
+.fin-itogi-bar .fin-range .input { font-size: var(--sa-cap); padding: 6px 8px; width: auto; }
+.fin-sum-table th.c.mp { text-align: center; }
+.fin-sum-table td.c .fin-pct { text-align: center; }
+.fin-sum-table th:first-child, .fin-sum-table td:first-child { width: 31%; }
+.fin-sum-table tr.fin-grp td { text-transform: none; letter-spacing: 0; font-size: var(--sa-cap); font-weight: 600; color: #475569; }
+.fin-sum-table tr.fin-common td { background: #fff7e6; }
+.fin-sum-table tr.fin-common td.all { background: #fdebc8; }
+
+/* Рост и Баланс: крупные цифры по центру */
+.fin-kpis.big { grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 14px; }
+.fin-kpis.big .fin-kpi { align-items: center; text-align: center; padding: 18px 20px; gap: 6px; }
+.fin-kpis.big .fin-kpi .l { font-size: var(--sa-body); color: #475569; white-space: normal; }
+.fin-kpis.big .fin-kpi b { font-size: clamp(30px, 2.6vw, 42px); }
+.fin-kpis.big .fin-kpi .n { font-size: var(--sa-cap); }
+.fin-seg-l { align-self: center; padding: 0 8px 0 10px; font-size: var(--sa-cap); color: var(--muted); }
+.fin-legend.big { font-size: var(--sa-cap); gap: 10px 26px; margin-top: 10px; }
+.fin-legend.big i { width: 26px; height: 6px; }
+.fin-diag li { background: #fff; border: 1px solid var(--fin-panel-b); border-radius: 12px; padding: 14px 16px; margin-bottom: 8px; }
+
+/* Баланс: круг в 1,5 раза больше, подписи ближе к нему, суммы — к середине */
+.fin-bal-top { grid-template-columns: minmax(360px, 470px) minmax(0, 1fr); gap: 36px; }
+.fin-donut-c b { font-size: 56px; }
+.fin-donut-c span { font-size: var(--sa-body); }
+.fin-bal-list { max-width: 720px; background: #fff; border: 1px solid var(--fin-panel-b); border-radius: 14px; padding: 8px 22px; }
+.fin-bal-list > div:not(.fin-note) { grid-template-columns: 16px minmax(0, 1fr) minmax(170px, auto) 70px; gap: 18px; padding: 11px 0; }
+.fin-bal-list i { width: 14px; height: 14px; }
+.fin-bal-list > div:last-child { border-bottom: 0; }
+.fin-assume:not(.edit) { grid-template-columns: repeat(auto-fit, minmax(250px, 1fr)); gap: 12px; }
+.fin-assume:not(.edit) > div { background: #fff; border: 1px solid var(--fin-panel-b); border-radius: 12px; padding: 14px 16px; align-items: center; text-align: center; justify-content: center; gap: 6px; }
+.fin-assume:not(.edit) > div .muted { font-size: var(--sa-cap); color: #475569; }
+.fin-assume:not(.edit) b { font-size: var(--sa-em); }
+.fin-assume.edit > label { background: #fff; border: 1px solid var(--fin-panel-b); border-radius: 12px; padding: 12px 14px; }
+.fin-assume.edit > label > span:first-child { font-size: var(--sa-cap); color: #475569; }
+.fin-assume .input { font-size: var(--sa-body); padding: 9px 12px; }
+
+/* Налоги: ставки плитками по центру, цветная шкала */
+.fin-tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 12px; }
+.fin-tiles > div { display: flex; flex-direction: column; align-items: center; justify-content: center; text-align: center; gap: 6px; min-width: 0;
+  background: #fff; border: 1px solid var(--fin-panel-b); border-top: 4px solid #94a3b8; border-radius: 12px; padding: 14px 12px; }
+.fin-tiles span { font-size: var(--sa-cap); color: #475569; }
+.fin-tiles b { font-size: 30px; font-weight: 650; font-variant-numeric: tabular-nums; }
+.fin-regime { margin-bottom: 4px; }
+.fin-tax-meter { padding: 70px 8px 4px; }
+.fin-tax-meter .bar { height: 40px; border-radius: 12px; background: #e2e7ee; overflow: visible; }
+.fin-tax-meter .zone { position: absolute; top: 0; bottom: 0; }
+.fin-tax-meter .zone:first-child { border-radius: 12px 0 0 12px; }
+.fin-tax-meter .zone:nth-last-child(1 of .zone) { border-radius: 0 12px 12px 0; }
+.fin-tax-meter .fill { border-radius: 12px 0 0 12px; background: rgba(18, 24, 32, .82); top: 8px; bottom: 8px; }
+.fin-tax-meter .fc { top: 8px; bottom: 8px; border-radius: 0 8px 8px 0; background: repeating-linear-gradient(45deg, rgba(18, 24, 32, .45) 0 5px, rgba(255, 255, 255, .55) 5px 10px); }
+.fin-tax-tick { top: -12px; bottom: -12px; width: 4px; margin-left: -2px; border-radius: 2px; }
+.fin-tax-tick em { font-size: var(--sa-body); font-weight: 700; padding-bottom: 6px; }
+.fin-tax-zl { display: flex; flex-wrap: wrap; gap: 8px 22px; margin-top: 22px; font-size: var(--sa-cap); color: #475569; }
+.fin-tax-zl span { display: inline-flex; align-items: center; gap: 8px; }
+.fin-tax-zl i { width: 22px; height: 14px; border-radius: 4px; border: 2px solid transparent; display: inline-block; }
+.fin-tax-zl i.done { background: rgba(18, 24, 32, .82); }
+.fin-tax-zl i.fcst { background: repeating-linear-gradient(45deg, rgba(18, 24, 32, .45) 0 4px, #fff 4px 8px); border-color: #9aa5b1; }
+.fin-tax-sum { display: flex; flex-wrap: wrap; gap: 14px; margin-top: 18px; }
+.fin-tax-sum > div { display: flex; flex-direction: column; gap: 4px; background: #fff; border: 1px solid var(--fin-panel-b); border-radius: 12px; padding: 12px 22px; min-width: 240px; }
+.fin-tax-sum span { font-size: var(--sa-cap); color: #475569; }
+.fin-tax-sum b { font-size: 32px; font-weight: 650; font-variant-numeric: tabular-nums; }
+.fin-tax-table td.c { white-space: normal; }
+.fin-tax-table td.c b, .fin-tax-table td.c > span:not(.fin-pct) { white-space: nowrap; }
+.fin-vat { display: inline-block; border-radius: 999px; padding: 2px 12px; font-weight: 700; }
+@media (max-width: 900px) {
+  .fin-itogi-bar .fin-range { margin-left: 0; flex-wrap: wrap; }
+  .fin-bal-top { grid-template-columns: 1fr; }
+  .fin-bal-list { max-width: none; }
+}
+@media (max-width: 640px) {
+  .fin-tax-tick em { display: block; font-size: 15px; }
+  .fin-tax-tick:not(:last-child) em { left: auto; right: 0; transform: none; }
+  .fin-tax-meter { padding-top: 60px; }
+  .fin-tiles b, .fin-tax-sum b { font-size: 26px; }
+  .fin-tax-sum > div { min-width: 0; flex: 1 1 140px; }
+  .fin-donut-c b { font-size: 40px; }
+}
+.fin-sum-table td.c { white-space: normal; }
+.fin-sum-table td.c b { white-space: nowrap; }
+.fin-itogi-bar .fin-month h2 { min-width: 0; padding: 0 6px; }
+.fin-bal-top { grid-template-columns: minmax(340px, 430px) minmax(0, 1fr); gap: 28px; }
+.fin-bal-list > div:not(.fin-note) { grid-template-columns: 16px minmax(0, 1fr) auto 60px; gap: 16px; }
+.fin-bal-list > div:not(.fin-note) > span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.fin-bal-list .part span { padding-left: 14px; }
+@media (max-width: 640px) { .fin-bal-list > div:not(.fin-note) > span { white-space: normal; } .fin-bal-list > div:not(.fin-note) { grid-template-columns: 14px minmax(0, 1fr) auto 48px; gap: 10px; } }
+@media (max-width: 640px) { .fin-tiles { grid-template-columns: 1fr 1fr; gap: 8px; } .fin-tiles > div { padding: 10px 8px; } .sa.fin .fin-tiles b { font-size: 21px; } .fin-tiles span { font-size: var(--sa-small); } }

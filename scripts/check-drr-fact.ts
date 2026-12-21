@@ -37,7 +37,7 @@ async function main() {
   const keyOf = (sku: string) => map[sku] ?? null;
   const orders = new Map([['BOARD-JSK-X04', { amount: 10_000, cnt: 3 }], ['BOARD-JSK-X08', { amount: 20_000, cnt: 9 }], ['NO-ADS', { amount: 5_000, cnt: 5 }]]);
   const base = { mp: 'ozon' as const, from: dates[0], to: dates[1], dates, keyOf, orders, ordersDays: 2 };
-  const cov = { from: '2026-11-15', to: '2026-12-20' };
+  const cov = new Set(dates);
 
   console.log('Товар в нескольких кампаниях, повторная загрузка строки');
   const ok = allocate({
@@ -76,6 +76,9 @@ async function main() {
     official: { covered: cov, rows: [{ date: dates[0], campaign_id: 'A', obj_type: 'SKU', spend: 1000 }] },
   });
   check('перерасход сверх бюджета до 2 % — сверено, превышение видно отдельно', [over.verified, over.overAllocated], [true, 15.39]);
+  check('по товарам ложится ровно списанное', [over.allocated, over.byKey['BOARD-JSK-X08'].spend], [1000, 1000]);
+  const noCov = allocate({ ...base, stat: [], official: { covered: new Set([dates[0]]), rows: [] } });
+  check('день без собранных списаний — не сверено', noCov.verified, false);
   const big = allocate({
     ...base,
     stat: [{ date: dates[0], campaign_id: 'A', sku: '222', spend: 1100 }],

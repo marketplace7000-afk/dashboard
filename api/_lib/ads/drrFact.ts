@@ -87,7 +87,8 @@ export type AllocateInput = {
   dates: string[];
   stat: { date: string; campaign_id: string; sku: string; spend: number }[];
   /** null — официальных списаний по площадке нет (WB): сверка только по наличию статистики. */
-  official: { rows: { date: string; campaign_id: string; obj_type: string | null; spend: number }[]; covered: { from: string; to: string } | null } | null;
+  /** covered — даты, за которые списания собраны (день без списаний тоже «собран»). */
+  official: { rows: { date: string; campaign_id: string; obj_type: string | null; spend: number }[]; covered: Set<string> | null } | null;
   /** SKU площадки → ключ товара; null — привязки нет или она не проверена. */
   keyOf: (sku: string) => string | null;
   orders: Map<string, { amount: number; cnt: number }>;
@@ -104,22 +105,11 @@ export function allocate(inp: AllocateInput): DrrWindow {
   // строки не задваивает расход: берётся последнее значение.
   const statMap = new Map<string, { date: string; campaign_id: string; sku: string; spend: number }>();
   for (const s of inp.stat) statMap.set(`${s.date}|${s.campaign_id}|${s.sku}`, s);
-
-  const byKey: Record<string, DrrKeyFact> = {};
-  const unmappedRub = new Map<string, number>();
   const statByCampDay = new Map<string, number>();
-  let allocated = 0;
   for (const s of statMap.values()) {
     if (!(s.spend > 0)) continue;
     const cd = `${s.date}|${s.campaign_id}`;
     statByCampDay.set(cd, (statByCampDay.get(cd) ?? 0) + s.spend);
-    const key = inp.keyOf(s.sku);
-    if (!key) { unmappedRub.set(s.sku, (unmappedRub.get(s.sku) ?? 0) + s.spend); continue; }
-    const x = byKey[key] ?? { spend: 0, amount: 0, cnt: 0 };
-    // Один товар в нескольких кампаниях: расходы складываются.
-    x.spend += s.spend;
-    byKey[key] = x;
-    allocated += s.spend;
   }
 
   const parts = new Map<string, UnallocatedPart>();
@@ -133,10 +123,15 @@ export function allocate(inp: AllocateInput): DrrWindow {
 
   let official = 0;
   let overAllocated = 0;
+  // Множитель кампании за день: перерасход сверх бюджета Ozon показывает, но не списывает.
+  // Снимаем его в той пропорции, в какой Ozon сам разложил расход кампании по товарам,
+  // — так по товарам ложится ровно списанная сумма.
+  const factor = new Map<string, number>();
   if (inp.official) {
     const cov = inp.official.covered;
-    if (!cov || cov.from > inp.from || cov.to < inp.to) {
-      problems.push(`официальные списания Ozon за ${inp.from}…${inp.to} собраны не полностью${cov ? ` (есть ${cov.from}…${cov.to})` : ''}`);
+    const notCovered = inp.dates.filter(d => !cov || !cov.has(d));
+    if (notCovered.length) {
+      problems.push(`официальные списания Ozon не собраны за ${notCovered.length > 3 ? `${notCovered.length} дн (${notCovered[0]}…${notCovered[notCovered.length - 1]})` : notCovered.join(', ')}`);
     }
     const offByCampDay = new Map<string, { spend: number; type: string | null }>();
     for (const o of inp.official.rows) {
@@ -160,6 +155,7 @@ export function allocate(inp: AllocateInput): DrrWindow {
         badDays.add(date);
       } else if (s > o.spend && s - o.spend <= overTolerance(o.spend)) {
         overAllocated += s - o.spend;
+        factor.set(cd, o.spend / s);
       } else if (Math.abs(o.spend - s) > tolerance(o.spend)) {
         if (o.spend > s) addPart('товарная статистика меньше списаний', o.spend - s, cid);
         badDays.add(date);
@@ -171,7 +167,24 @@ export function allocate(inp: AllocateInput): DrrWindow {
       badDays.add(cd.split('|')[0]);
     }
     if (badDays.size) problems.push(`расход по товарам не сходится со списаниями Ozon за ${[...badDays].sort().join(', ')}`);
-  } else {
+  }
+
+  const byKey: Record<string, DrrKeyFact> = {};
+  const unmappedRub = new Map<string, number>();
+  let allocated = 0;
+  for (const s of statMap.values()) {
+    if (!(s.spend > 0)) continue;
+    const spend = s.spend * (factor.get(`${s.date}|${s.campaign_id}`) ?? 1);
+    const key = inp.keyOf(s.sku);
+    if (!key) { unmappedRub.set(s.sku, (unmappedRub.get(s.sku) ?? 0) + spend); continue; }
+    const x = byKey[key] ?? { spend: 0, amount: 0, cnt: 0 };
+    // Один товар в нескольких кампаниях: расходы складываются.
+    x.spend += spend;
+    byKey[key] = x;
+    allocated += spend;
+  }
+
+  if (!inp.official) {
     // WB: списания идут пачками (часть — на следующий день), по дням со статистикой
     // их не сверить. Проверяем, что статистика за каждый день окна вообще есть.
     official = allocated + [...unmappedRub.values()].reduce((a, b) => a + b, 0);
@@ -209,6 +222,35 @@ export function allocate(inp: AllocateInput): DrrWindow {
     byKey,
     builtAt: Date.now(),
   };
+}
+
+/**
+ * РНП (21.12.2026): расход Ozon по артикулам за каждый ЗАКРЫТЫЙ день, прошедший сверку
+ * со списаниями, и все SKU которого сопоставлены. День, не прошедший сверку, в ответ
+ * не попадает — РНП оставляет по нему прежние цифры.
+ */
+export async function ozonVerifiedDays(dates: string[]): Promise<{ ok: Map<string, Map<string, number>>; skipped: { date: string; why: string }[] }> {
+  const { rnpOzonSkuToOffer } = await import('../rnp');
+  const { getSkuMap } = await import('../ozonShowcase');
+  const keyOf = ozonKeyOf(await getSkuMap().catch(() => ({} as Record<string, string>)), rnpOzonSkuToOffer());
+  const ok = new Map<string, Map<string, number>>();
+  const skipped: { date: string; why: string }[] = [];
+  if (!dates.length) return { ok, skipped };
+  const sorted = [...dates].sort();
+  const stat = statByCampaignSku('ozon', sorted[0], sorted[sorted.length - 1]);
+  const off = readExpenseDays('ozon', sorted[0], sorted[sorted.length - 1]);
+  for (const date of sorted) {
+    const w = allocate({
+      mp: 'ozon', from: date, to: date, dates: [date],
+      stat: stat.filter(s => s.date === date),
+      official: { rows: off.rows.filter(r => r.date === date), covered: off.covered },
+      keyOf, orders: new Map(), ordersDays: 1,
+    });
+    if (!w.verified) { skipped.push({ date, why: w.problems.join('; ') }); continue; }
+    if (w.unmapped.length) { skipped.push({ date, why: `SKU без артикула: ${w.unmapped.map(u => u.sku).join(', ')}` }); continue; }
+    ok.set(date, new Map(Object.entries(w.byKey).filter(([, f]) => f.spend > 0).map(([k, f]) => [k, f.spend])));
+  }
+  return { ok, skipped };
 }
 
 /** Закрытые дни: вчера и days−1 дней до него (по Москве). */

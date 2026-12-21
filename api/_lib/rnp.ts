@@ -1031,6 +1031,36 @@ function mergeOzonAdsDay(date: string, facts: DayFacts, complete: boolean): numb
   return added;
 }
 
+/** С этого дня копится товарная статистика Ozon (ad_stat_day) — раньше сверять нечем. */
+const OZ_VERIFIED_FROM = '2026-10-13';
+
+/**
+ * Точный расход Ozon по артикулам за сверенные дни (21.12.2026).
+ *
+ * Выше расход дня собирается как БОЛЬШЕЕ из отчёта Performance и статистики
+ * кампаний — по каждому товару отдельно. Это смещало РНП вверх на ~1,6 % (аудит
+ * 21.12: 1 045 481 ₽ за 21.11–20.12 при списанных Ozon 1 030 644 ₽). Здесь каждый
+ * закрытый день, у которого товарная статистика сошлась со списаниями Ozon по
+ * каждой кампании и все SKU сопоставлены, перезаписывается ровно списанной суммой
+ * (ads/drrFact.ts). Не сошедшийся день остаётся как был и называется в журнале.
+ * Расход без разбивки по товарам (внешний трафик VK, «Оплата за заказ») на артикулы
+ * не ложится — его показывают «Цены» как нераспределённый.
+ */
+async function applyVerifiedOzonSpend(): Promise<string> {
+  const { ozonVerifiedDays } = await import('./ads/drrFact');
+  const dates: string[] = [];
+  for (let b = 1; ; b++) { const dt = mskDate(b); if (dt < OZ_VERIFIED_FROM) break; dates.push(dt); }
+  const { ok, skipped } = await ozonVerifiedDays(dates);
+  const facts: DayFacts = new Map();
+  for (const [date, byOffer] of ok) for (const [offer, rub] of byOffer) bump(facts, date, offer, 'adv_expenses', rub);
+  if (ok.size) writeDays('ozon', [...ok.keys()], ['adv_expenses'], facts);
+  if (skipped.length) {
+    console.warn(`[rnp] реклама Ozon: ${skipped.length} дн не сверены, расход по ним прежний — ` +
+      skipped.slice(0, 5).map(s => `${s.date}: ${s.why}`).join(' | ') + (skipped.length > 5 ? ' …' : ''));
+  }
+  return `сверено со списаниями Ozon: ${ok.size} дн${skipped.length ? `, не сверено ${skipped.length}` : ''}`;
+}
+
 async function collectOzonAds(): Promise<string> {
   const { getOzonSkuAdsRange } = await import('./ozonSkuAds');
   const backs = [0, 1];
@@ -1064,6 +1094,7 @@ async function collectOzonAds(): Promise<string> {
   let healed = 0;
   for (let b = 2; b <= 13; b++) if (!backs.includes(b)) healed += mergeOzonAdsDay(mskDate(b), new Map(), false);
   if (healed) parts.push(`прошлые дни дополнены: +${healed} товаро-дней`);
+  parts.push(await applyVerifiedOzonSpend());
   markCollected('ozon:ads');
   return `реклама Ozon: ${parts.join(', ')}`;
 }

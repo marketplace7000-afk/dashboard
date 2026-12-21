@@ -373,19 +373,25 @@ export function saveExpenseDays(mp: AdMp, from: string, to: string, rows: Expens
     d.exec('ROLLBACK');
     throw e;
   }
-  adsMetaSet(`expense-range:${mp}`, JSON.stringify({ from, to, at: Date.now() }));
+  // Собранные даты копятся: разовая догрузка старых дней не теряется после
+  // очередного прохода, который перечитывает только последние 35 дней.
+  const have = new Set(expenseCoveredDates(mp));
+  for (let t = Date.parse(from + 'T12:00:00Z'); t <= Date.parse(to + 'T12:00:00Z'); t += 86_400_000) have.add(new Date(t).toISOString().slice(0, 10));
+  adsMetaSet(`expense-dates:${mp}`, JSON.stringify([...have].sort()));
   return rows.length;
 }
 
-/** Списания за период и диапазон дат, за который они вообще собраны (null — не собирались). */
-export function readExpenseDays(mp: AdMp, from: string, to: string): { rows: ExpenseDayRow[]; covered: { from: string; to: string; at: number } | null } {
+function expenseCoveredDates(mp: AdMp): string[] {
+  try { return JSON.parse(adsMetaGet(`expense-dates:${mp}`) ?? '[]'); } catch { return []; }
+}
+
+/** Списания за период и даты, за которые они собраны (пустое множество — не собирались). */
+export function readExpenseDays(mp: AdMp, from: string, to: string): { rows: ExpenseDayRow[]; covered: Set<string> } {
   const d = adsDb();
-  if (!d) return { rows: [], covered: null };
+  if (!d) return { rows: [], covered: new Set() };
   const rows = d.prepare('SELECT date, campaign_id, obj_type, title, spend FROM ad_expense_day WHERE mp = ? AND date >= ? AND date <= ?')
     .all(mp, from, to) as ExpenseDayRow[];
-  let covered: { from: string; to: string; at: number } | null = null;
-  try { covered = JSON.parse(adsMetaGet(`expense-range:${mp}`) ?? 'null'); } catch { covered = null; }
-  return { rows, covered };
+  return { rows, covered: new Set(expenseCoveredDates(mp).filter(x => x >= from && x <= to)) };
 }
 
 /** Товарная статистика с разбивкой по кампаниям — для сверки со списаниями. */

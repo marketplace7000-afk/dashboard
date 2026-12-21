@@ -180,6 +180,41 @@ export function rnpCategories(mp: RnpMp): Map<string, string> {
 }
 
 /**
+ * Все заказы по товарам за даты from…to — знаменатель ДРР в «Ценах» (21.12.2026).
+ * Ключ: WB — nmId, Ozon — артикул продавца, как в РНП. Правило то же, что на экране
+ * РНП (sourceRows): у WB в дни с воронкой берётся воронка, иначе — заказы API.
+ * daysWithOrders — за сколько дней периода у площадки вообще есть строки заказов:
+ * меньше длины окна значит, что РНП за часть дней ещё не собран.
+ */
+export function rnpOrdersByKey(mp: RnpMp, from: string, to: string): { byKey: Map<string, { amount: number; cnt: number }>; daysWithOrders: number } {
+  const byKey = new Map<string, { amount: number; cnt: number }>();
+  const d = getDb();
+  if (!d) return { byKey, daysWithOrders: 0 };
+  const rows = d.prepare(`SELECT date, sku, metric, value FROM rnp_fact WHERE mp = ? AND date >= ? AND date <= ?
+    AND metric IN ('ordered_amount', 'ordered_cnt', 'wbf_order_sum', 'wbf_order_cnt')`).all(mp, from, to) as RnpRow[];
+  const funnelDays = mp === 'wb' ? new Set(rows.filter(r => r.metric === 'wbf_order_sum').map(r => r.date)) : new Set<string>();
+  const days = new Set<string>();
+  for (const r of rows) {
+    const isFunnel = r.metric === 'wbf_order_sum' || r.metric === 'wbf_order_cnt';
+    if (mp === 'wb' && !isFunnel && funnelDays.has(r.date)) continue;
+    days.add(r.date);
+    const x = byKey.get(String(r.sku)) ?? { amount: 0, cnt: 0 };
+    if (r.metric === 'ordered_amount' || r.metric === 'wbf_order_sum') x.amount += num(r.value);
+    else x.cnt += num(r.value);
+    byKey.set(String(r.sku), x);
+  }
+  return { byKey, daysWithOrders: days.size };
+}
+
+/** Ozon: SKU площадки → артикул продавца из справочника РНП. */
+export function rnpOzonSkuToOffer(): Map<string, string> {
+  const d = getDb();
+  if (!d) return new Map();
+  return new Map((d.prepare(`SELECT sku, ext_id FROM rnp_item WHERE mp = 'ozon' AND ext_id IS NOT NULL AND ext_id <> ''`).all() as any[])
+    .map(r => [String(r.ext_id), String(r.sku)]));
+}
+
+/**
  * Итог одной карточки за период для «Ведения карточек». Заказы WB — по воронке, а где её нет
  * за день — по supplier/orders (как в getRnpSummary). null — за период нет ни одной строки.
  */

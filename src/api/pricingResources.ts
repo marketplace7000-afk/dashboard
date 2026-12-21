@@ -102,7 +102,16 @@ export const productEconRes = createSideResource<{
   ozon: Record<string, ProductEconRow>;
   diagnostics?: string[];
   storeDrr?: { wb: { d7: number | null; d30: number | null }; ozon: { d7: number | null; d30: number | null } };
+  adsFact?: { wb: { d7: AdsFactInfo | null; d30: AdsFactInfo | null }; ozon: { d7: AdsFactInfo | null; d30: AdsFactInfo | null } };
 }>('/api/product-econ?days=7');
+
+/** Сверка рекламного расхода за окно ДРР — см. api/_lib/ads/drrFact.ts. */
+export type AdsFactInfo = {
+  from: string; to: string; verified: boolean; stale: boolean; problems: string[];
+  official: number; allocated: number; unallocated: number;
+  unallocatedParts: { reason: string; rub: number; campaigns: string[] }[];
+  unmapped: { sku: string; rub: number }[]; overAllocated: number; ordersTotal: number;
+};
 
 export type EconVal = {
   value: number | null;

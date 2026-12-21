@@ -30,8 +30,7 @@ import { getCosts, normSku, resolveCost } from './costs';
 import { getWbCardEcon } from './wbCardEcon';
 import { commissionFor, getWbCommissions, getWbCommissionHistory, recentChange, type WbSubjectRates } from './wbCommissions';
 import { getWbBoxTariffs } from './wbBoxTariffs';
-import { collectAdsBySku } from './agents/adsAdvisor';
-import { getTotalRevenue } from './ads/totalRevenue';
+import { getDrrWindow, fmtWindow, type DrrWindow } from './ads/drrFact';
 import { getLogisticsFactCached, type FactItem } from './logisticsFact';
 import { updateOzonCommissionHistory } from './ozonCommissionHistory';
 import { ozonCommissionFactBySku } from './ozonAccruals';
@@ -86,86 +85,86 @@ export type EconReport = {
   /** Чего не хватило целиком — чтобы пустые колонки были объяснимы. */
   diagnostics: string[];
   generatedAt: number;
-  /** Средний ДРР магазина (расход на рекламу / выручка по всем кампаниям) за 7 и 30 дн, % — для сводки «Цены». */
+  /** Средний ДРР магазина (весь рекламный расход ÷ все заказы) за 7 и 30 закрытых дней, % — оценка для сводки «Цены». */
   storeDrr: { wb: { d7: number | null; d30: number | null }; ozon: { d7: number | null; d30: number | null } };
+  /** Сверка рекламного расхода за окна ДРР (21.12.2026): даты, расход площадки, разнесено, не разнесено и почему. */
+  adsFact: { wb: { d7: AdsFactInfo | null; d30: AdsFactInfo | null }; ozon: { d7: AdsFactInfo | null; d30: AdsFactInfo | null } };
+};
+
+export type AdsFactInfo = {
+  from: string; to: string; verified: boolean; stale: boolean; problems: string[];
+  official: number; allocated: number; unallocated: number;
+  unallocatedParts: { reason: string; rub: number; campaigns: string[] }[];
+  unmapped: { sku: string; rub: number }[]; overAllocated: number; ordersTotal: number;
 };
 
 // ─── Реклама ────────────────────────────────────────────────────────────────
 
-type AdsIndex = {
-  /** Есть ли вообще данные по площадке. Без этого «нет в списке» ничего не значит. */
-  available: boolean;
-  byKey: Map<string, number>;   // ключ → ДРР, %
-  /** Средний ДРР площадки за окно: Σрасход / Σвыручка по всем заказам. */
-  avgDrr: number | null;
-};
-
 /**
- * ДРР по товарам. Ключ для WB — nmId, для Ozon — артикул продавца.
+ * ДРР товара из сверенного окна (ads/drrFact.ts): расход по товарным строкам
+ * площадки ÷ все заказы товара из РНП за те же закрытые дни.
  *
- * `available` принципиально важен. Если отчёт не собрался, отсутствие товара в
- * нём НЕ означает, что рекламы не было: мы просто не знаем. Именно на этом
- * различии и держится правило 2 из шапки модуля.
+ * Правило 2 из шапки здесь строже прежнего: «рекламы не было» (0 %) ставится только
+ * по окну, прошедшему сверку со списаниями площадки. Несверенное окно и расход без
+ * заказов — это null с причиной, а не ноль.
  */
-async function loadAds(days: number): Promise<{ wb: AdsIndex; ozon: AdsIndex }> {
-  const empty = { available: false, byKey: new Map<string, number>(), avgDrr: null as number | null };
-  try {
-    const r = await collectAdsBySku(days);
-    const wb: AdsIndex = { available: !!r.sources?.wb, byKey: new Map(), avgDrr: null };
-    const ozon: AdsIndex = { available: !!r.sources?.ozon, byKey: new Map(), avgDrr: null };
-    for (const it of r.items) {
-      if (it.drr == null) continue;
-      const pct = Math.round(it.drr * 10) / 10;
-      if (it.platform === 'wb' && it.id) wb.byKey.set(String(it.id), pct);
-      if (it.platform === 'ozon') ozon.byKey.set(normSku(it.sku), pct);
-    }
-    const agg = { wb: { s: 0, r: 0 }, ozon: { s: 0, r: 0 } };
-    for (const it of r.items) { const a = agg[it.platform]; if (!a) continue; a.s += it.spend || 0; a.r += it.totalRevenue || 0; }
-    wb.avgDrr = agg.wb.r > 0 ? Math.round((agg.wb.s / agg.wb.r) * 1000) / 10 : null;
-    ozon.avgDrr = agg.ozon.r > 0 ? Math.round((agg.ozon.s / agg.ozon.r) * 1000) / 10 : null;
-    return { wb, ozon };
-  } catch (e) {
-    noteSwallowed('product-econ', 'отчёт по рекламе не собран, ДРР будет неизвестен', e);
-    return { wb: { ...empty }, ozon: { ...empty } };
+export function drrFor(shown: DrrWindow | null, current: DrrWindow, key: string): Val {
+  if (!shown) {
+    return none(`реклама за ${fmtWindow(current)} не сверена: ${current.problems.join('; ') || 'нет данных'} — ДРР неизвестен`);
   }
-}
-
-function drrFor(idx: AdsIndex, key: string, period: string): Val {
-  const hit = idx.byKey.get(key);
-  if (hit != null) return val(hit, 'ads-report');
-  if (!idx.available) {
-    return none('статистика рекламы за период не собрана — ДРР неизвестен');
+  const when = `${fmtWindow(shown)}${shown.stale ? ` (последнее сверенное окно; ${fmtWindow(current)} не сверено)` : ''}`;
+  const f = shown.byKey[key];
+  const spend = f?.spend ?? 0, amount = f?.amount ?? 0;
+  if (spend > 0 && amount > 0) {
+    return val(Math.round((spend / amount) * 1000) / 10, 'ads-report', `${when}: расход ${Math.round(spend)} ₽ ÷ заказы ${Math.round(amount)} ₽`);
   }
-  // Данные есть, товара в них нет: значит расхода по нему не было. Это ноль, а
-  // не «неизвестно», и разница существенная — с выдуманными 7% прибыль занижена.
-  return val(0, 'no-ads', `рекламы за ${period} не было`);
+  if (spend > 0) return none(`${when}: расход ${Math.round(spend)} ₽, а заказов нет — ДРР не считается`);
+  return val(0, 'no-ads', `рекламы за ${when} не было (сверено)`);
 }
 
 // Сколько заказов за 7 дней нужно, чтобы недельный ДРР был не шумом, а сигналом.
 // Одна продажа с рекламы при 2 заказах даёт «ДРР 50%» — это не про рекламу, а про случайность.
 const MIN_ORDERS_7D = 5;
 
+export type DrrSet = { d7: { current: DrrWindow; shown: DrrWindow | null }; d30: { current: DrrWindow; shown: DrrWindow | null } };
+
+/** Средний ДРР магазина за окно: ВЕСЬ расход площадки (с нераспределённым) ÷ все заказы. Это оценка, не факт по товару. */
+const storeAvg = (w: DrrWindow | null): number | null =>
+  w && w.ordersTotal > 0 ? Math.round((w.official / w.ordersTotal) * 1000) / 10 : null;
+
 /**
  * Выбор окна ДРР (решение клиента 16.09.2026): база — 7 дней, чтобы цена следовала за
  * текущими кампаниями менеджера. Предохранитель: если за 7 дней меньше MIN_ORDERS_7D
  * заказов — берём 30 дней; если и за 30 дней рекламы по товару не было, а за 7 — была
- * (только что включили), берём средний ДРР магазина за 30 дней.
+ * (только что включили), берём средний ДРР магазина за 30 дней — и подписываем как оценку.
  */
-function pickDrr(idx7: AdsIndex, idx30: AdsIndex, key: string, orders7: number, period: string) {
-  const v7 = drrFor(idx7, key, period);
-  const v30 = drrFor(idx30, key, '30 дн.');
+export function pickDrr(set: DrrSet, key: string) {
+  const v7 = drrFor(set.d7.shown, set.d7.current, key);
+  const v30 = drrFor(set.d30.shown, set.d30.current, key);
+  const orders7 = set.d7.shown?.byKey[key]?.cnt ?? 0;
+  const spend7 = set.d7.shown?.byKey[key]?.spend ?? 0;
   const drr7 = v7.value, drr30 = v30.value;
+  const avg30 = storeAvg(set.d30.shown);
   let drr: Val; let drrPick: '7d' | '30d' | 'store' | 'none';
-  if (v7.value == null && v30.value == null) { drr = v7; drrPick = 'none'; }
-  else if (orders7 >= MIN_ORDERS_7D && v7.value != null) {
-    drr = { ...v7, note: `окно 7 дн · заказов ${orders7}` + (v7.origin === 'no-ads' ? ' · рекламы не было' : '') }; drrPick = '7d';
-  } else if (v30.value != null && (v30.origin === 'ads-report' || v7.value == null || v7.value === 0)) {
-    drr = { ...v30, note: `окно 30 дн — за 7 дн мало заказов (${orders7})` + (v30.origin === 'no-ads' ? ' · рекламы не было' : '') }; drrPick = '30d';
-  } else if (idx30.avgDrr != null && v7.value != null && v7.value > 0) {
-    drr = val(idx30.avgDrr, 'store-avg', `средний ДРР магазина за 30 дн — по товару реклама только началась (за 7 дн заказов ${orders7})`); drrPick = 'store';
-  } else { drr = v7; drrPick = '7d'; }
+  if (orders7 >= MIN_ORDERS_7D && v7.value != null) {
+    drr = { ...v7, note: `окно 7 дн · заказов ${orders7} · ${v7.note}` }; drrPick = '7d';
+  } else if (v30.value != null && (v30.origin === 'ads-report' || !(spend7 > 0))) {
+    drr = { ...v30, note: `окно 30 дн — за 7 дн мало заказов (${orders7}) · ${v30.note}` }; drrPick = '30d';
+  } else if (spend7 > 0 && avg30 != null) {
+    drr = val(avg30, 'store-avg', `оценка: средний ДРР магазина за ${fmtWindow(set.d30.shown!)} — по товару реклама только началась (за 7 дн заказов ${orders7})`); drrPick = 'store';
+  } else if (v7.value != null) { drr = v7; drrPick = '7d'; }
+  else { drr = v7.note ? v7 : v30; drrPick = 'none'; }
   return { drr, drr7, drr30, orders7, drrPick };
 }
+
+const factInfo = (x: { current: DrrWindow; shown: DrrWindow | null }): AdsFactInfo | null => {
+  const w = x.shown ?? x.current;
+  return {
+    from: w.from, to: w.to, verified: !!x.shown, stale: !!x.shown?.stale,
+    problems: x.current.problems, official: w.official, allocated: w.allocated, unallocated: w.unallocated,
+    unallocatedParts: w.unallocatedParts, unmapped: w.unmapped, overAllocated: w.overAllocated ?? 0, ordersTotal: w.ordersTotal,
+  };
+};
 
 /** Факт логистики и выкупа за 30 дн — или честное «мало данных», тогда фронт берёт тариф. */
 function factVals(f: FactItem | undefined) {
@@ -279,11 +278,12 @@ export async function buildProductEcon(days = 7): Promise<EconReport> {
   const settings = getSettings();
   const diagnostics: string[] = [];
 
-  const [costs, ads, ads30, totals7, fact, skuNm, wbEcon, boxTariffs, ozRows] = await Promise.all([
+  const [costs, wbD7, wbD30, ozD7, ozD30, fact, skuNm, wbEcon, boxTariffs, ozRows] = await Promise.all([
     Promise.resolve(getCosts()),
-    loadAds(days),
-    loadAds(30),
-    getTotalRevenue(7).catch(() => null),
+    getDrrWindow('wb', days),
+    getDrrWindow('wb', 30),
+    getDrrWindow('ozon', days),
+    getDrrWindow('ozon', 30),
     getLogisticsFactCached().catch(() => null),
     wbSkuToNm(),
     getWbCardEcon().catch(() => null),
@@ -291,8 +291,14 @@ export async function buildProductEcon(days = 7): Promise<EconReport> {
     ozonPriceRows(),
   ]);
 
-  if (!ads.wb.available) diagnostics.push('WB: статистика рекламы не собрана — ДРР неизвестен');
-  if (!ads.ozon.available) diagnostics.push('Ozon: статистика рекламы не собрана — ДРР неизвестен');
+  const ads = { wb: { d7: wbD7, d30: wbD30 }, ozon: { d7: ozD7, d30: ozD30 } };
+  for (const [mpName, set] of [['WB', ads.wb], ['Ozon', ads.ozon]] as const) {
+    for (const x of [set.d7, set.d30]) {
+      if (x.current.verified) continue;
+      diagnostics.push(`${mpName}: реклама за ${fmtWindow(x.current)} не сверена — ${x.current.problems.join('; ')}` +
+        (x.shown ? `; ДРР по последнему сверенному окну ${fmtWindow(x.shown)}` : '; ДРР неизвестен'));
+    }
+  }
   if (!wbEcon) diagnostics.push('WB: комиссии и габариты карточек недоступны');
   if (!boxTariffs) diagnostics.push('WB: тарифы логистики недоступны');
   if (!ozRows.length) diagnostics.push('Ozon: цены и комиссии не прогреты');
@@ -307,7 +313,6 @@ export async function buildProductEcon(days = 7): Promise<EconReport> {
     return val(c.cost, 'reference', c.via === 'exact' ? from : `${from}, по артикулу ${c.key}`);
   };
 
-  const period = `${days} дн.`;
 
   // ── WB ──
   // 07.11.2026 (решения владельца: «всё брать актуальное с WB» и «поменяли
@@ -372,7 +377,7 @@ export async function buildProductEcon(days = 7): Promise<EconReport> {
     wb[sku] = {
       sku, nmId,
       cost: costOf(sku),
-      ...pickDrr(ads.wb, ads30.wb, String(nmId), totals7?.wbOrdersByNm.get(String(nmId)) ?? 0, period),
+      ...pickDrr(ads.wb, String(nmId)),
       ...factVals(fact?.wb?.[String(nmId)]),
       commissionPct,
       ...(commissionChange ? { commissionChange } : {}),
@@ -418,7 +423,7 @@ export async function buildProductEcon(days = 7): Promise<EconReport> {
     ozon[sku] = {
       sku,
       cost: costOf(sku),
-      ...pickDrr(ads.ozon, ads30.ozon, sku, totals7?.ozonOrdersBySku.get(sku) ?? 0, period),
+      ...pickDrr(ads.ozon, sku),
       ...factVals(fact?.ozon?.[sku]),
       commissionPct: ozFactPct(ozFactRates.get(sku), rates.commissionPct, model),
       ...(ozChange ? { commissionChange: ozChange } : {}),
@@ -440,6 +445,7 @@ export async function buildProductEcon(days = 7): Promise<EconReport> {
   return {
     fulfilment: { wb: settings.wbFulfilment, ozon: settings.ozonFulfilment },
     wb, ozon, diagnostics, generatedAt: Date.now(),
-    storeDrr: { wb: { d7: ads.wb.avgDrr, d30: ads30.wb.avgDrr }, ozon: { d7: ads.ozon.avgDrr, d30: ads30.ozon.avgDrr } },
+    storeDrr: { wb: { d7: storeAvg(wbD7.shown), d30: storeAvg(wbD30.shown) }, ozon: { d7: storeAvg(ozD7.shown), d30: storeAvg(ozD30.shown) } },
+    adsFact: { wb: { d7: factInfo(wbD7), d30: factInfo(wbD30) }, ozon: { d7: factInfo(ozD7), d30: factInfo(ozD30) } },
   };
 }

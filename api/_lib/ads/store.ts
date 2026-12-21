@@ -95,6 +95,14 @@ export function adsDb(): any | null {
       CREATE TABLE IF NOT EXISTS ad_meta (key TEXT PRIMARY KEY, value TEXT);
       -- 19.11.2026: позиции в поиске WB (/api/advert/v0/positions) — медиана места
       -- за день с рекламой (буст) и без неё, плюс распределение по диапазонам мест.
+      -- 21.12.2026: официальные списания площадки за рекламу по кампаниям и дням
+      -- (Ozon — statistics/expense/json). По ним сверяется товарная статистика
+      -- ad_stat_day: что не разнесено по товарам, показывается отдельно (ads/drrFact.ts).
+      CREATE TABLE IF NOT EXISTS ad_expense_day (
+        mp TEXT NOT NULL, date TEXT NOT NULL, campaign_id TEXT NOT NULL,
+        obj_type TEXT, title TEXT, spend REAL NOT NULL,
+        PRIMARY KEY (mp, date, campaign_id)
+      ) WITHOUT ROWID;
       CREATE TABLE IF NOT EXISTS ad_pos_day (
         mp TEXT NOT NULL, date TEXT NOT NULL, campaign_id TEXT NOT NULL, sku TEXT NOT NULL,
         pos REAL, pos_noboost REAL, ranges TEXT,
@@ -340,7 +348,54 @@ export function saveStatDays(mp: AdMp, rows: StatDayRow[]): number {
   return rows.length;
 }
 
-export type PosDayRow = { date: string; campaign_id: string; sku: string; pos: number; pos_noboost: number; ranges: unknown };
+// ─── Официальные списания по кампаниям ──────────────────────────────────────
+
+export type ExpenseDayRow = { date: string; campaign_id: string; obj_type: string | null; title: string | null; spend: number };
+
+/**
+ * Записать списания за дни from…to целиком: ответ площадки за период — полная
+ * правда об этих днях, поэтому строки дней заменяются, а не дополняются. Вызывать
+ * только с успешным ответом: при сбое старые цифры должны остаться.
+ */
+export function saveExpenseDays(mp: AdMp, from: string, to: string, rows: ExpenseDayRow[]): number {
+  const d = adsDb();
+  if (!d) return 0;
+  const ins = d.prepare(`INSERT OR REPLACE INTO ad_expense_day (mp, date, campaign_id, obj_type, title, spend) VALUES (?, ?, ?, ?, ?, ?)`);
+  d.exec('BEGIN');
+  try {
+    d.prepare('DELETE FROM ad_expense_day WHERE mp = ? AND date >= ? AND date <= ?').run(mp, from, to);
+    for (const r of rows) {
+      if (r.date < from || r.date > to) continue;
+      ins.run(mp, r.date, r.campaign_id, r.obj_type, r.title, Math.round(r.spend * 100) / 100);
+    }
+    d.exec('COMMIT');
+  } catch (e) {
+    d.exec('ROLLBACK');
+    throw e;
+  }
+  adsMetaSet(`expense-range:${mp}`, JSON.stringify({ from, to, at: Date.now() }));
+  return rows.length;
+}
+
+/** Списания за период и диапазон дат, за который они вообще собраны (null — не собирались). */
+export function readExpenseDays(mp: AdMp, from: string, to: string): { rows: ExpenseDayRow[]; covered: { from: string; to: string; at: number } | null } {
+  const d = adsDb();
+  if (!d) return { rows: [], covered: null };
+  const rows = d.prepare('SELECT date, campaign_id, obj_type, title, spend FROM ad_expense_day WHERE mp = ? AND date >= ? AND date <= ?')
+    .all(mp, from, to) as ExpenseDayRow[];
+  let covered: { from: string; to: string; at: number } | null = null;
+  try { covered = JSON.parse(adsMetaGet(`expense-range:${mp}`) ?? 'null'); } catch { covered = null; }
+  return { rows, covered };
+}
+
+/** Товарная статистика с разбивкой по кампаниям — для сверки со списаниями. */
+export function statByCampaignSku(mp: AdMp, from: string, to: string): { date: string; campaign_id: string; sku: string; spend: number }[] {
+  const d = adsDb();
+  if (!d) return [];
+  return d.prepare('SELECT date, campaign_id, sku, spend FROM ad_stat_day WHERE mp = ? AND date >= ? AND date <= ?').all(mp, from, to) as any[];
+}
+
+export type PosDayRow ={ date: string; campaign_id: string; sku: string; pos: number; pos_noboost: number; ranges: unknown };
 
 /** Записать позиции в поиске (WB). Строка «кампания × товар × день» перезаписывается свежей. */
 export function savePosDays(mp: AdMp, rows: PosDayRow[]): number {

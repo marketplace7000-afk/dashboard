@@ -77,6 +77,15 @@ export type OzonSkuAds = {
    * день целиком (РНП 22.10 потеряла 16 из 28 товаров, в т.ч. PEDICURE-STICK-GMC253-GREY).
    */
   complete?: boolean;
+  /**
+   * 21.12.2026: полный И сверенный — все пачки, сумма расхода сходится со сводом
+   * Ozon по кампаниям за то же окно (±1 %), все SKU сопоставлены с артикулами.
+   */
+  verified?: boolean;
+  /** Расход по своду Ozon (campaign/product) за окно — с чем сверялась сумма. */
+  expectedSpend?: number;
+  /** SKU с расходом без артикула — их расход не потерян, а перечислен здесь. */
+  unmappedSkus?: { sku: string; spend: number }[];
 };
 
 const sleep = (ms: number) => new Promise(r => setTimeout(r, ms));
@@ -146,7 +155,7 @@ async function perfFetch(path: string, init?: RequestInit): Promise<Response> {
  * товарный отчёт по ней Ozon отвечает 400 «generation of this type of report
  * is forbidden» и роняет ВСЮ пачку, куда она попала. Аналогично любые не-SKU.
  */
-async function listCampaignIds(fromDays: number, toDays: number): Promise<string[]> {
+async function listCampaignIds(fromDays: number, toDays: number): Promise<{ ids: string[]; total: number | null }> {
   const num = (v: unknown) => { const n = parseFloat(String(v ?? '').replace(/\s/g, '').replace(',', '.')); return Number.isFinite(n) ? n : 0; };
   try {
     const r = await perfFetch(`api/client/statistics/campaign/product/json?dateFrom=${iso(fromDays)}&dateTo=${iso(toDays)}`);
@@ -159,7 +168,7 @@ async function listCampaignIds(fromDays: number, toDays: number): Promise<string
     const total = withSpend.reduce((s, c) => s + num(c.moneySpent), 0);
     console.log(`[ozon-sku-ads] кампаний в своде=${rows.length}, с расходом за окно=${withSpend.length}` +
       ` (архивных ${withSpend.filter(c => c.status === 'CAMPAIGN_STATE_ARCHIVED').length}), расход по своду=${Math.round(total)}`);
-    return withSpend.map(c => String(c.id)).slice(0, MAX_CAMPAIGNS);
+    return { ids: withSpend.map(c => String(c.id)).slice(0, MAX_CAMPAIGNS), total };
   } catch (e) {
     // Свод недоступен — берём список кампаний по-старому, но уже без ALL_SKU_PROMO.
     console.warn('[ozon-sku-ads] свод по кампаниям не получен, берём список:', (e as Error).message);
@@ -169,7 +178,7 @@ async function listCampaignIds(fromDays: number, toDays: number): Promise<string
     const sku = (j.list ?? []).filter(c => c?.id && String(c.advObjectType ?? '').toUpperCase() === 'SKU');
     const running = sku.filter(c => c.state === 'CAMPAIGN_STATE_RUNNING').map(c => String(c.id));
     const rest = sku.filter(c => c.state !== 'CAMPAIGN_STATE_RUNNING').map(c => String(c.id));
-    return [...running, ...rest].slice(0, MAX_CAMPAIGNS);
+    return { ids: [...running, ...rest].slice(0, MAX_CAMPAIGNS), total: null };
   }
 }
 
@@ -181,6 +190,9 @@ async function listCampaignIds(fromDays: number, toDays: number): Promise<string
 // освобождает слот.
 type PendingMap = Record<string, { uuid: string; at: number }>;
 const PENDING_KEY = 'ozon-sku-ads:pending:v1';
+/** Готовые пачки окна: следующий проход берёт их, а не заказывает повторно. */
+const CHUNK_KEY = 'ozon-sku-ads:chunk:v1';
+const CHUNK_TTL_MS = 2 * 60 * 60_000;
 
 /** Ключ запроса: окно + состав пачки. Другая пачка — другой отчёт. */
 function reqKey(chunk: string[], fromDays: number, toDays: number): string {
@@ -442,7 +454,7 @@ async function buildSkuToOffer(): Promise<Map<string, string>> {
 }
 
 async function compute(fromDays: number, toDays: number): Promise<OzonSkuAds> {
-  const campaigns = await listCampaignIds(fromDays, toDays);
+  const { ids: campaigns, total: expectedSpend } = await listCampaignIds(fromDays, toDays);
   if (!campaigns.length) {
     console.warn('[ozon-sku-ads] активных кампаний нет');
     // `days` тут не существовало: обращение к ней роняло функцию с ReferenceError
@@ -473,7 +485,14 @@ async function compute(fromDays: number, toDays: number): Promise<OzonSkuAds> {
       break;
     }
     try {
-      const part = await enqueue(() => reportForChunk(chunk, fromDays, toDays));
+      // Готовую пачку этого окна берём из кэша: после 429 или тайм-аута следующий
+      // проход добирает только недостающие пачки, а не заказывает всё заново.
+      const ck = `${CHUNK_KEY}:${reqKey(chunk, fromDays, toDays)}`;
+      // Только закрытые дни: окно с сегодняшним днём за 2 часа меняется, его пачки берём свежими.
+      const closed = toDays >= 1;
+      const done = closed ? (await cacheGet<Record<string, SkuAdRow>>(ck))?.data : undefined;
+      const part = done ?? await enqueue(() => reportForChunk(chunk, fromDays, toDays));
+      if (!done && closed) await cacheSet(ck, part, CHUNK_TTL_MS);
       for (const [sku, row] of Object.entries(part)) {
         if (!items[sku]) items[sku] = { spend: 0, revenue: 0, orders: 0, views: 0, clicks: 0, carts: 0, orderedSum: 0 };
         items[sku].orderedSum = Math.max(items[sku].orderedSum, row.orderedSum ?? 0);
@@ -500,9 +519,10 @@ async function compute(fromDays: number, toDays: number): Promise<OzonSkuAds> {
   const skuToOffer = await buildSkuToOffer();
   const byOffer: Record<string, SkuAdRow> = {};
   let unmapped = 0;
+  const unmappedSkus: { sku: string; spend: number }[] = [];
   for (const [sku, row] of Object.entries(items)) {
     const offer = skuToOffer.get(sku) ?? (/^\d+$/.test(sku) ? null : sku); // не число — уже артикул
-    if (!offer) { unmapped++; continue; }
+    if (!offer) { unmapped++; if (row.spend > 0) unmappedSkus.push({ sku, spend: Math.round(row.spend * 100) / 100 }); continue; }
     if (!byOffer[offer]) byOffer[offer] = { spend: 0, revenue: 0, orders: 0, views: 0, clicks: 0, carts: 0, orderedSum: 0 };
     byOffer[offer].orderedSum = Math.max(byOffer[offer].orderedSum, row.orderedSum ?? 0);
     byOffer[offer].spend += row.spend;
@@ -520,7 +540,17 @@ async function compute(fromDays: number, toDays: number): Promise<OzonSkuAds> {
     (unmapped ? `, без артикула=${unmapped}` : ''));
   if (okChunks && !count) console.warn('[ozon-sku-ads] отчёты получены, но товары не сопоставились с артикулами');
 
-  return { items: byOffer, days: fromDays - toDays + 1, count, fetchedAt: Date.now(), complete: !skipped && okChunks === chunks.length };
+  const complete = !skipped && okChunks === chunks.length;
+  const allSpend = Object.values(items).reduce((s, r) => s + r.spend, 0);
+  const sumOk = expectedSpend != null && Math.abs(allSpend - expectedSpend) <= Math.max(1, expectedSpend * 0.01);
+  const verified = complete && sumOk && unmappedSkus.length === 0;
+  if (complete && !verified) {
+    console.warn(`[ozon-sku-ads] окно ${iso(fromDays)}…${iso(toDays)} полное, но не сверено: расход отчёта ${Math.round(allSpend)} ₽, по своду Ozon ${expectedSpend == null ? 'нет данных' : Math.round(expectedSpend) + ' ₽'}` +
+      (unmappedSkus.length ? `, SKU без артикула ${unmappedSkus.length}` : ''));
+  }
+  return { items: byOffer, days: fromDays - toDays + 1, count, fetchedAt: Date.now(), complete, verified,
+    ...(expectedSpend != null ? { expectedSpend: Math.round(expectedSpend * 100) / 100 } : {}),
+    ...(unmappedSkus.length ? { unmappedSkus } : {}) };
 }
 
 // Чтобы два одновременных запроса не заказывали одни и те же отчёты дважды.
@@ -532,8 +562,19 @@ async function refresh(fromDays: number, toDays: number): Promise<OzonSkuAds> {
   const key = rangeKey(fromDays, toDays);
   try {
     const fresh = await compute(fromDays, toDays);
-    // Неполный отчёт держим недолго: следующий проход должен собрать его заново, а не жить с ним 6 часов.
-    await cacheSet(key, fresh, fresh.complete === false ? 30 * 60_000 : TTL_MS);
+    if (fresh.complete === false) {
+      // Неполный результат хранится ОТДЕЛЬНО и недолго: он не вытесняет прошлый полный
+      // снимок того же окна. Отдаём полный, если он есть, иначе — неполный с пометкой.
+      await cacheSet(`${key}:partial`, fresh, 30 * 60_000);
+      const prev = await cacheGet<OzonSkuAds>(key);
+      if (prev?.data && prev.data.complete !== false) {
+        console.warn(`[ozon-sku-ads] окно ${iso(fromDays)}…${iso(toDays)}: новый отчёт неполный — оставлен прошлый полный от ${new Date(prev.data.fetchedAt).toISOString()}`);
+        return prev.data;
+      }
+      await cacheSet(key, fresh, 30 * 60_000);
+      return fresh;
+    }
+    await cacheSet(key, fresh, TTL_MS);
     return fresh;
   } catch (e) {
     console.warn('[ozon-sku-ads] сбой:', (e as Error).message);

@@ -53,6 +53,12 @@ export type MarginRow = {
    * MANIC-STICK в разборе менеджера).
    */
   adsRub?: number | null; base?: number | null; buyout?: number | null;
+  /**
+   * 21.12.2026: ДРР по товару неизвестен (окно рекламы не сверено, расход без заказов).
+   * Тогда реклама в марже НЕ учтена, и это сказано здесь словами — раньше молча
+   * подставлялся ДРР по умолчанию 7 %.
+   */
+  drrUnknown?: string;
   /** Вход калькулятора — для пересчёта при другой цене (пол цены, «что если»). */
   input: WbCalcInput | OzonCalcInput | null;
 };
@@ -182,7 +188,7 @@ async function wbMargins(now: number): Promise<MarginReport> {
       const input: WbCalcInput = {
         retail: grey, cost,
         spp: row.spp > 0 ? row.spp : gp('spp', 0),
-        drr: e?.drr.value ?? gp('drr', WB_DEFAULTS.drr),
+        drr: e?.drr.value ?? 0,
         buyout: e?.buyoutFact?.value ?? gp('buyout', 88),
         commission: e?.commissionPct.value ?? catComm ?? WB_DEFAULTS.commission,
         acquiring: e?.acquiringPct?.value ?? gp('acq', WB_DEFAULTS.acquiring),
@@ -193,6 +199,7 @@ async function wbMargins(now: number): Promise<MarginReport> {
         usn: gp('usn', WB_DEFAULTS.usn), nds: gp('nds', WB_DEFAULTS.nds),
       };
       row.input = input;
+      if (e?.drr.value == null) row.drrUnknown = e?.drr.note ?? 'ДРР неизвестен';
       finish(row, calcWbProfit(input));
     }
     items[art] = row;
@@ -249,7 +256,7 @@ async function ozonMargins(now: number): Promise<MarginReport> {
         price: cur, cost,
         commission: apiComm || OZON_DEFAULTS.commission,
         spp: row.spp,
-        drr: e?.drr.value ?? gp('drr', OZON_DEFAULTS.drr),
+        drr: e?.drr.value ?? 0,
         acquiring: Math.round(acqPct / 100 * cur),
         logistic: e?.logisticFact?.value ?? (apiLog || OZON_DEFAULTS.logistic),
         storage: OZON_DEFAULTS.storage,
@@ -259,6 +266,7 @@ async function ozonMargins(now: number): Promise<MarginReport> {
         usn: gp('usn', OZON_DEFAULTS.usn), nds: gp('nds', OZON_DEFAULTS.nds),
       };
       row.input = input;
+      if (e?.drr.value == null) row.drrUnknown = e?.drr.note ?? 'ДРР неизвестен';
       finish(row, calcOzonProfit(input));
     }
     items[art] = row;

@@ -20,6 +20,7 @@ import {
   saveCampaigns, upsertDailyLimits, saveStatDays, adsMetaSet, adsMetaGet,
   listCampaigns, campaignStats, savePosDays, posHasDay, type PosDayRow,
   type CampaignRow, type CampaignItemRow, type StatDayRow,
+  saveExpenseDays, type ExpenseDayRow,
 } from './store';
 
 const num = (v: unknown) => { const n = Number(v); return Number.isFinite(n) ? n : 0; };
@@ -389,7 +390,46 @@ async function syncOzonCampaigns(): Promise<string> {
   saveCampaigns('ozon', live, items);
   const stats = await syncOzonStats(token, live.filter(x => (x.raw as any)?.advObjectType === 'SKU' && x.status !== 'planned').map(x => x.id))
     .catch(e => `статистика: сбой ${(e as Error).message.slice(0, 120)}`);
-  return `Ozon: кампаний ${live.length} (всего ${all.length}), со ставками ${fetched}${failed ? `, не ответили ${failed}` : ''}, товаров ${items.length} · ${stats}`;
+  const typeOf = new Map(all.map(c => [c.id, String((c.raw as any)?.advObjectType ?? '') || null]));
+  const exp = await syncOzonExpense(token, typeOf).catch(e => `списания: сбой ${(e as Error).message.slice(0, 120)}`);
+  return `Ozon: кампаний ${live.length} (всего ${all.length}), со ставками ${fetched}${failed ? `, не ответили ${failed}` : ''}, товаров ${items.length} · ${stats} · ${exp}`;
+}
+
+/** Сколько закрытых дней назад перечитываем списания: хватает на окно 30 дн «Цен» с запасом. */
+const OZ_EXPENSE_DAYS = 35;
+
+/**
+ * Официальные списания Ozon по кампаниям и дням (statistics/expense/json, 21.12.2026).
+ * Это сумма, которую Ozon сам считает расходом: деньги + бонусы + предоплата, по ВСЕМ
+ * кампаниям, включая остановленные, архивные, «Оплату за заказ» и внешний трафик.
+ * Метод синхронный, слот отчётов не занимает; один запрос на 35 дней.
+ */
+export function parseOzonExpense(json: unknown, typeOf: Map<string, string | null>): ExpenseDayRow[] {
+  const rows: any[] = Array.isArray((json as any)?.rows) ? (json as any).rows : [];
+  const n = (v: unknown) => num(typeof v === 'string' ? v.replace(/\s/g, '').replace(',', '.') : v);
+  const acc = new Map<string, ExpenseDayRow>();
+  for (const r of rows) {
+    const id = r?.id != null ? String(r.id) : '';
+    const date = String(r?.date ?? '').slice(0, 10);
+    if (!id || !/^\d{4}-\d{2}-\d{2}$/.test(date)) continue;
+    const spend = n(r.moneySpent) + n(r.bonusSpent) + n(r.prepaymentSpent);
+    const key = `${id}|${date}`;
+    const cur = acc.get(key) ?? { date, campaign_id: id, obj_type: typeOf.get(id) ?? null, title: r.title ?? null, spend: 0 };
+    cur.spend += spend;
+    acc.set(key, cur);
+  }
+  return [...acc.values()];
+}
+
+async function syncOzonExpense(token: string, typeOf: Map<string, string | null>): Promise<string> {
+  const MSK = 3 * 3_600_000;
+  const day = (back: number) => new Date(Date.now() + MSK - back * 86_400_000).toISOString().slice(0, 10);
+  const from = day(OZ_EXPENSE_DAYS), to = day(1);
+  const r = await ozPerf(`api/client/statistics/expense/json?dateFrom=${from}&dateTo=${to}`, token);
+  if (!r.ok) return `списания: ответ ${r.status}`;
+  const rows = parseOzonExpense(await r.json(), typeOf);
+  saveExpenseDays('ozon', from, to, rows);
+  return `списания ${from}…${to}: строк ${rows.length}`;
 }
 
 const OZ_PRODUCTS_PAGE = 100;

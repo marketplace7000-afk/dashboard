@@ -5,13 +5,15 @@ import {
   CaretUpIcon, CaretDownIcon, ArchiveIcon, ArrowCounterClockwiseIcon,
 } from '@phosphor-icons/react';
 import { OzonPriceRow, OzonProductInfo } from '../api/marketplaces';
+import { drrForCalc, drrLabel } from '../utils/drrLabel';
+import { AdsFactNote } from './AdsFactNote';
 import { useLiveOzonBundle, productInfoIndex } from '../api/useLiveOzonCache';
 import { useProcurement } from '../api/useProcurement';
 import { calcROI, roiStatus, ROI_STATUS_COLOR } from '../utils/roiLogic';
 import { usePricingPrefs, fmt, buyoutPct } from './usePricingPrefs';
 import { calcOzonProfit, OZON_DEFAULTS, type OzonCalcInput } from '../utils/ozonProfit';
 import { PriceToolbar, PriceKpis } from './PriceToolbar';
-import { ozonBuyerPricesRes, ozonSkuAdsRes, ozonShowcaseRes } from '../api/pricingResources';
+import { ozonBuyerPricesRes, ozonShowcaseRes } from '../api/pricingResources';
 import { fmtClock, fmtDateClock } from '../api/sideResource';
 import { productEconRes, ozonStockRes, promosRes, LIVE_POLL_MS } from '../api/pricingResources';
 import { PromoCell, PromoPanel } from './PricePromos';
@@ -89,11 +91,6 @@ export function LiveOzonPricing() {
   const showcaseRes = ozonShowcaseRes.use(LIVE_POLL_MS);
   const ozShowcase = showcaseRes.data?.items ?? {};
   const showcaseLastAt = useMemo(() => { let m = 0; for (const it of Object.values(ozShowcase) as any[]) if (Number(it?.at) > m) m = Number(it.at); return m || null; }, [ozShowcase]);
-  // Расход рекламы по каждому SKU из Performance API — чтобы ДРР считался из API,
-  // а не из ручной колонки таблицы (просьба клиента 29.07). Если отчёт недоступен,
-  // остаётся прежний порядок: таблица → глобальный параметр.
-  const skuAdsRes = ozonSkuAdsRes.use();
-  const skuAds = skuAdsRes.data?.items ?? {};
   const [expanded, setExpanded] = useState<Record<number, boolean>>({});
   // Ручные значения, глобальные параметры, архив и режим списка — общий хук с WB.
   const { knobs: ozKnobs, knobsBase: ozBase, setKnob: setOzKnob, resetKnobs: resetOzKnobs, replaceKnobs, showArchive, inStockOnly,
@@ -266,20 +263,6 @@ export function LiveOzonPricing() {
     // 16.09.2026: схема FBS — берём fbs_return_flow_amount (было fbo: 115 ₽ против 205 ₽ на FBS).
     const apiReturn = +cm.fbs_return_flow_amount || +cm.fbo_return_flow_amount || OZON_DEFAULTS.returnBase;
     const apiAcq = +r.acquiring || 0;
-    const drrFromTable = proc?.drrOzon;
-    // ДРР из API: расход на рекламу ÷ выручку от рекламы по этому SKU за 30 дней.
-    // Приоритетнее таблицы — это живой факт, а не ручная колонка.
-    // Приоритет: считаем сами (расход ÷ выручка), иначе берём готовый ДРР из
-    // отчёта Ozon — он есть, когда выручку в разрезе товара отчёт не отдал.
-    const ad = skuAds[oid];
-    const drrFromApi = ad && ad.revenue > 0 && ad.spend > 0
-      ? Math.round(ad.spend / ad.revenue * 1000) / 10
-      : ad?.drr && ad.drr > 0 ? Math.round(ad.drr * 10) / 10
-      : null;
-    // Есть ли у товара вообще товарная реклама на Ozon. Если нет — подпись «нет
-    // рекламы Ozon», а не пугающее «из таблицы»: разбивку по товару Ozon отдаёт
-    // только по активным товарным кампаниям, отсутствие данных здесь — норма.
-    const hasOzonAd = !!(ad && (ad.spend > 0 || (ad.drr ?? 0) > 0));
     const commIsDefault = apiComm <= 0 && kk.commission === undefined;
     const buyoutKnob = okn('buyout');
     const price = okn('price') ?? cur;
@@ -292,13 +275,10 @@ export function LiveOzonPricing() {
       cost: okn('cost') ?? cost,
       commission: okn('commission') ?? (apiComm || OZON_DEFAULTS.commission),
       spp: okn('spp') ?? sppReal,
-      // Приоритет ДРР: крутилка → API (факт) → таблица → глобальный параметр.
-      // ДРР: крутилка → факт по товару из резолвера (в т.ч. честный 0, если
-      // рекламы не было) → прежний путь → таблица → общий параметр. Проверяем на
-      // null, а не на ложность: иначе честный ноль снова подменялся бы дефолтом
-      // в 7%, из-за которого прибыль занижена у всех товаров без рекламы.
-      drr: okn('drr') ?? econRow?.drr.value ?? drrFromApi
-        ?? (drrFromTable != null ? drrFromTable : gp('drr', OZON_DEFAULTS.drr)),
+      // ДРР (21.12.2026): крутилка → факт по сверенному окну рекламы (в т.ч. честный 0,
+      // если рекламы не было). Неизвестен — НЕ подменяем выручкой с рекламы, таблицей
+      // или 7 %: считаем без рекламы и пишем это в строке «Реклама» и под маржой.
+      drr: drrForCalc(okn('drr'), econRow).drr,
       acquiring: Math.round(acqPct / 100 * price), // ₽ из %
       logistic: econRow?.logisticFact?.value ?? (apiLog || OZON_DEFAULTS.logistic),
       storage: OZON_DEFAULTS.storage,
@@ -312,12 +292,13 @@ export function LiveOzonPricing() {
     };
     // Без себестоимости расчёт неполон → маржу не выдаём за достоверную.
     const oc = oi.cost > 0 ? calcOzonProfit(oi) : null; // 06.10: ручная себестоимость тоже считается
+    const drrUnknown = drrForCalc(okn('drr'), econRow).unknown;
     const marginPct = oc ? Math.round(oc.margin) : null;
     const marginRub = oc ? Math.round(oc.profit) : null;
     const roi = oc ? Math.round(oc.roi) : null;
     const roiInfo = roi !== null && oi.cost > 0 ? roiStatus(roi, oi.cost) : null;
     return { proc, cur, ozb, buyerFromShowcase, showcaseMem, showcase, buyerFromApi, buyerFromTable, buyerFromMemory, memHist, memAgeDays, buyerPrice, sppReal, cost, apiComm, apiLog,
-      apiReturn, apiAcq, drrFromTable, drrFromApi, hasOzonAd, acqPct, commIsDefault, oi, oc, marginPct, marginRub, roi, roiInfo, econRow };
+      apiReturn, apiAcq, acqPct, commIsDefault, oi, oc, marginPct, marginRub, roi, roiInfo, econRow, drrUnknown };
   };
 
   // Значения «по данным» для полей ручного расчёта — то, что стоит в полях без правок.
@@ -406,8 +387,9 @@ export function LiveOzonPricing() {
       <PriceKpis items={[
         { label: 'Товаров в списке', value: visibleRows.length },
         { label: 'Средний СПП', value: `${avgSpp}%`, hint: 'Средний СПП по всем видимым товарам на момент просмотра: реальная скидка площадки (цена покупателя ниже цены продавца)' },
-        { label: 'ДРР магазина · 7 дн', value: storeDrr7 == null ? '—' : `${storeDrr7}%`, hint: 'Средний ДРР магазина Ozon за последние 7 дней: расходы на рекламу / выручка по всем кампаниям (из рекламного API)' },
+        { label: 'ДРР магазина · 7 дн', value: storeDrr7 == null ? '—' : `${storeDrr7}% · оценка`, hint: 'Средний ДРР магазина Ozon за 7 закрытых дней: весь рекламный расход площадки (с нераспределённым) ÷ все заказы из РНП за те же дни. Это оценка по магазину, не факт по товару.' },
       ]} />
+      <AdsFactNote d7={pEconRes.data?.adsFact?.ozon?.d7} d30={pEconRes.data?.adsFact?.ozon?.d30} />
 
       {/* ─── Таблица цен ─── */}
       <div className="card pr-table-card">
@@ -442,7 +424,7 @@ export function LiveOzonPricing() {
               const kk = activeKnobs(r.product_id, ozKnobs as any, ozBase, ozAutoRow);
               // Единый расчёт — те же цифры, что в сортировке/советнике (крутилки поверх).
               const { proc, cur, buyerFromShowcase, showcaseMem, showcase, buyerFromApi, buyerFromMemory, memHist, memAgeDays, buyerPrice, sppReal, cost, apiComm, apiLog,
-                apiReturn, drrFromTable, drrFromApi, hasOzonAd, acqPct, commIsDefault, oi, oc, marginPct, marginRub, roi, roiInfo, econRow } = computeOzonRow(r, kk);
+                apiReturn, acqPct, commIsDefault, oi, oc, marginPct, marginRub, roi, roiInfo, econRow, drrUnknown } = computeOzonRow(r, kk);
               const oldPrice = num(r.price.old_price);
               const isOpen = !!expanded[r.product_id];
               const isArchived = archivedSet.has(r.offer_id.toUpperCase());
@@ -504,6 +486,9 @@ export function LiveOzonPricing() {
                           {Object.keys(kk).length > 0 && (
                             <div style={{ fontSize: 17, color: 'var(--accent)' }} title="Маржа посчитана по ручным значениям из раскрытой строки. Они снимутся сами, как только по этим полям придут новые данные, или кнопкой «Сбросить».">✎ ручной расчёт</div>
                           )}
+                          {drrUnknown && (
+                            <div style={{ fontSize: 17, color: 'var(--warn)' }} title={econRow?.drr.note ?? 'ДРР неизвестен'}>без рекламы: ДРР неизвестен</div>
+                          )}
                           {econRow?.commissionChange && (
                             <div style={{ fontSize: 17, color: 'var(--warn)' }} title={`Ozon сменил ставку комиссии по товару с ${econRow.commissionChange.since.split('-').reverse().join('.')}: было ${econRow.commissionChange.from}%, стало ${econRow.commissionChange.to}%. Маржа уже посчитана по новой ставке.`}>
                               ⚠ ком. Ozon {econRow.commissionChange.from}→{econRow.commissionChange.to}% с {econRow.commissionChange.since.slice(8, 10)}.{econRow.commissionChange.since.slice(5, 7)}
@@ -563,14 +548,7 @@ export function LiveOzonPricing() {
                             { l: `Эквайринг (${acqPct.toFixed(1)}%)`, v: -oc.breakdown.acquiring },
                             { l: `УСН ${oi.usn}%`, v: -oc.breakdown.usn },
                             { l: `НДС ${oi.nds}%`, v: -oc.breakdown.nds },
-                            { l: `Реклама ДРР (${oi.drr}%)` + (
-                              kk.drr !== undefined ? ' · вручную'
-                              : econRow?.drrPick === '7d' ? ` · 7 дн · заказов ${econRow.orders7}`
-                              : econRow?.drrPick === '30d' ? ` · 30 дн (за 7 дн заказов ${econRow.orders7} — мало)`
-                              : econRow?.drrPick === 'store' ? ' · средний по магазину'
-                              : drrFromApi != null ? ' · из API'
-                              : drrFromTable != null ? ' · из таблицы' : ''
-                            ) + (econRow && (econRow.drr7 != null || econRow.drr30 != null) ? ` · 7д ${econRow.drr7 ?? '—'}% / 30д ${econRow.drr30 ?? '—'}%` : ''), v: -oc.breakdown.ads },
+                            { l: drrLabel(oi.drr, kk.drr !== undefined, drrUnknown, econRow), v: -oc.breakdown.ads },
                           ] : [];
                           return (
                             <div className="grid grid-2" style={{ gap: 20, marginBottom: 14, paddingBottom: 12, borderBottom: '1px dashed var(--border)' }} onClick={(e) => e.stopPropagation()}>

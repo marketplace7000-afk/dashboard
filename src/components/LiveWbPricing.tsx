@@ -27,10 +27,12 @@ import { calcROI, roiStatus, ROI_STATUS_COLOR } from '../utils/roiLogic';
 import { usePricingPrefs, fmt, buyoutPct } from './usePricingPrefs';
 import { calcWbProfit, WB_DEFAULTS, type WbCalcInput } from '../utils/wbProfit';
 import { PriceToolbar, PriceKpis } from './PriceToolbar';
-import { wbBuyerPricesRes, wbCardEconRes, wbBoxTariffsRes, adsBySkuRes, productEconRes, wbShowcaseRes, wbStockRes, promosRes, LIVE_POLL_MS } from '../api/pricingResources';
+import { wbBuyerPricesRes, wbCardEconRes, wbBoxTariffsRes, productEconRes, wbShowcaseRes, wbStockRes, promosRes, LIVE_POLL_MS } from '../api/pricingResources';
 import { PromoCell, PromoPanel } from './PricePromos';
 import { fmtClock, fmtDateClock } from '../api/sideResource';
 import { wbImageUrl } from '../utils/wbBasket';
+import { drrForCalc, drrLabel } from '../utils/drrLabel';
+import { AdsFactNote } from './AdsFactNote';
 import { mskDate } from '../utils/mskDate';
 import { activeKnobs, pruneKnobs, type AutoValues } from '../utils/knobs';
 import { useEffect as useEffectM } from 'react';
@@ -66,20 +68,6 @@ export function LiveWbPricing() {
   // Экономика карточек WB по nmId (комиссия категории + объём в литрах). Сервер
   // проходит ВСЕ карточки, поэтому матч по nmId работает даже когда карточка не
   // подтянулась к ценовой строке в браузере (каталог >100 с дублями).
-  // ДРР по каждой карточке ИЗ API рекламы WB (разбивка nm[] в статистике
-  // кампаний). Раньше калькулятор брал ДРР только из колонки Google-таблицы:
-  // для Ozon источник переключили на Performance API ещё 29.07, а у WB
-  // поартикульные данные существовали лишь внутри агента-алертов и наружу не
-  // отдавались. Теперь берём их, таблица осталась запасным вариантом.
-  const adsRes = adsBySkuRes.use();
-  const drrByNm = useMemo(() => {
-    const m: Record<string, number> = {};
-    for (const r of (adsRes.data?.items ?? [])) {
-      if (r.platform !== 'wb' || !r.id || r.drr == null) continue;
-      m[String(r.id)] = Math.round(r.drr * 10) / 10;
-    }
-    return m;
-  }, [adsRes.data]);
 
   const econRes = wbCardEconRes.use();
   const wbEcon = econRes.data?.items ?? {};
@@ -246,13 +234,10 @@ export function LiveWbPricing() {
       retail: kn('retail') ?? seraya,
       cost: kn('cost') ?? cost,
       spp: kn('spp') ?? (sppPct > 0 ? sppPct : gp('spp', 0)),
-      // ДРР: крутилка → факт по товару (в т.ч. честный 0, если рекламы не было) →
-      // старый путь через таблицу рекламы → колонка таблицы → общий параметр.
-      // Важно: `econRow.drr.value === 0` это НЕ «нет данных», а «рекламы не было»,
-      // поэтому проверяем на null, а не на ложность — иначе ноль снова
-      // подменялся бы дефолтом в 7%, из-за которого прибыль занижена у всех.
-      drr: kn('drr') ?? econRow?.drr.value ?? drrByNm[String(r.nmId)]
-        ?? (proc?.drrWb != null ? proc.drrWb : gp('drr', WB_DEFAULTS.drr)),
+      // ДРР (21.12.2026): крутилка → факт по сверенному окну рекламы (в т.ч. честный 0,
+      // если рекламы не было). Неизвестен — НЕ подменяем старым API, таблицей или 7 %:
+      // считаем без рекламы и пишем это в строке «Реклама» и под маржой.
+      drr: drrForCalc(kn('drr'), econRow).drr,
       // % выкупа — ФАКТ из таблицы («Чистый % выкупа», доля 0..1) → глоб. параметр → 88%.
       buyout: kn('buyout') ?? econRow?.buyoutFact?.value ?? (proc?.buyoutWB && proc.buyoutWB > 0 ? buyoutPct(proc.buyoutWB) : gp('buyout', 88)),
       // Комиссия по ВЫБРАННОЙ схеме работы (FBO/FBS) — она приходит из резолвера.
@@ -272,12 +257,13 @@ export function LiveWbPricing() {
     };
     // Без себестоимости расчёт неполон → маржу не выдаём за достоверную.
     const calc = inp.cost > 0 ? calcWbProfit(inp) : null; // 06.10: ручная себестоимость тоже считается
+    const drrUnknown = drrForCalc(kn('drr'), econRow).unknown;
     const marginPct = calc ? Math.round(calc.margin) : null;
     const marginRub = calc ? Math.round(calc.profit) : null;
     const roi = calc ? Math.round(calc.roi) : null;
     const roiInfo = roi !== null && inp.cost > 0 ? roiStatus(roi, inp.cost) : null;
     return { proc, mainSize, salesBuyer, seraya, lkPrice, lkFromApi, buyerPrice, buyerFromApiOrSales, buyerSource, saleAgeDays, sppPct,
-      cost, econ, catComm, volL, logFromApi, storFromApi, commIsDefault, inp, calc, marginPct, marginRub, roi, roiInfo, showcase, econRow };
+      cost, econ, catComm, volL, logFromApi, storFromApi, commIsDefault, inp, calc, marginPct, marginRub, roi, roiInfo, showcase, econRow, drrUnknown };
   };
 
   const archivedKey = (r: Row) => (r.vendorCode || '').toUpperCase();
@@ -436,8 +422,9 @@ export function LiveWbPricing() {
       <PriceKpis items={[
         { label: 'Товаров в списке', value: rows.length },
         { label: 'Средний СПП', value: `${avgSpp}%`, hint: 'Средний СПП по всем видимым товарам на момент просмотра: реальная скидка площадки (цена покупателя ниже цены продавца)' },
-        { label: 'ДРР магазина · 7 дн', value: storeDrr7 == null ? '—' : `${storeDrr7}%`, hint: 'Средний ДРР магазина WB за последние 7 дней: расходы на рекламу / выручка по всем кампаниям (из рекламного API)' },
+        { label: 'ДРР магазина · 7 дн', value: storeDrr7 == null ? '—' : `${storeDrr7}% · оценка`, hint: 'Средний ДРР магазина WB за 7 закрытых дней: весь рекламный расход площадки (с нераспределённым) ÷ все заказы из РНП за те же дни. Это оценка по магазину, не факт по товару.' },
       ]} />
+      <AdsFactNote d7={pEconRes.data?.adsFact?.wb?.d7} d30={pEconRes.data?.adsFact?.wb?.d30} />
 
       {/* ─── Таблица цен ─── */}
       <div className="card pr-table-card">
@@ -475,7 +462,7 @@ export function LiveWbPricing() {
               // Единый расчёт — те же цифры, что в сортировке/советнике (крутилки поверх).
               const { proc, salesBuyer, lkPrice, lkFromApi, buyerPrice, buyerSource, saleAgeDays, sppPct,
                 cost, catComm, volL, logFromApi, storFromApi, commIsDefault, inp, calc, showcase,
-                marginPct, marginRub, roi, roiInfo, econRow } = computeWbRow(r, k);
+                marginPct, marginRub, roi, roiInfo, econRow, drrUnknown } = computeWbRow(r, k);
 
               return (
                 <Fragment key={r.nmId}>
@@ -553,6 +540,9 @@ export function LiveWbPricing() {
                           {Object.keys(k).length > 0 && (
                             <div style={{ fontSize: 17, color: 'var(--accent)' }} title="Маржа посчитана по ручным значениям из раскрытой строки. Они снимутся сами, как только по этим полям придут новые данные, или кнопкой «Сбросить».">✎ ручной расчёт</div>
                           )}
+                          {drrUnknown && (
+                            <div style={{ fontSize: 17, color: 'var(--warn)' }} title={econRow?.drr.note ?? 'ДРР неизвестен'}>без рекламы: ДРР неизвестен</div>
+                          )}
                           {econRow?.commissionChange && (
                             <div style={{ fontSize: 17, color: 'var(--warn)' }} title={`WB сменил ставку комиссии по предмету с ${econRow.commissionChange.since.split('-').reverse().join('.')}: было ${econRow.commissionChange.from}%, стало ${econRow.commissionChange.to}%. Маржа уже посчитана по новой ставке.`}>
                               ⚠ ком. WB {econRow.commissionChange.from}→{econRow.commissionChange.to}% с {econRow.commissionChange.since.slice(8, 10)}.{econRow.commissionChange.since.slice(5, 7)}
@@ -626,15 +616,7 @@ export function LiveWbPricing() {
                               { l: `УСН ${inp.usn ?? WB_DEFAULTS.usn}%`, v: -c.breakdown.usn },
                               { l: `НДС ${inp.nds ?? WB_DEFAULTS.nds}%`, v: -c.breakdown.nds },
                               {
-                                l: `Реклама ДРР (${inp.drr}%)` + (
-                              k.drr !== undefined ? ' · вручную'
-                              : econRow?.drrPick === '7d' ? ` · 7 дн · заказов ${econRow.orders7}`
-                              : econRow?.drrPick === '30d' ? ` · 30 дн (за 7 дн заказов ${econRow.orders7} — мало)`
-                              : econRow?.drrPick === 'store' ? ' · средний по магазину'
-                              : drrByNm[String(r.nmId)] != null ? ' · из API рекламы WB'
-                              : proc?.drrWb != null ? ' · из таблицы'
-                              : ' · параметр по умолчанию'
-                            ) + (econRow && (econRow.drr7 != null || econRow.drr30 != null) ? ` · 7д ${econRow.drr7 ?? '—'}% / 30д ${econRow.drr30 ?? '—'}%` : ''),
+                                l: drrLabel(inp.drr, k.drr !== undefined, drrUnknown, econRow),
                             v: -c.breakdown.ads,
                               },
                             ] : [];

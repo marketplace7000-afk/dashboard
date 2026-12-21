@@ -20,7 +20,7 @@ import {
   saveCampaigns, upsertDailyLimits, saveStatDays, adsMetaSet, adsMetaGet,
   listCampaigns, campaignStats, savePosDays, posHasDay, type PosDayRow,
   type CampaignRow, type CampaignItemRow, type StatDayRow,
-  saveExpenseDays, type ExpenseDayRow,
+  saveExpenseDays, readExpenseDays, type ExpenseDayRow,
 } from './store';
 
 const num = (v: unknown) => { const n = Number(v); return Number.isFinite(n) ? n : 0; };
@@ -428,6 +428,9 @@ async function syncOzonExpense(token: string, typeOf: Map<string, string | null>
   const r = await ozPerf(`api/client/statistics/expense/json?dateFrom=${from}&dateTo=${to}`, token);
   if (!r.ok) return `списания: ответ ${r.status}`;
   const rows = parseOzonExpense(await r.json(), typeOf);
+  // Пустой «успешный» ответ при прошлых списаниях за эти дни — сбой, а не правда:
+  // не стираем 35 дней данных (замечание диспетчера API 21.12).
+  if (!rows.length && readExpenseDays('ozon', from, to).rows.length) return 'списания: Ozon вернул пустой ответ — прошлые оставлены';
   saveExpenseDays('ozon', from, to, rows);
   return `списания ${from}…${to}: строк ${rows.length}`;
 }

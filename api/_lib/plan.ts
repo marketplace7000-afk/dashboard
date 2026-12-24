@@ -37,9 +37,9 @@ const API_FROM_MONTH = '2026-10';
 const FIN_EVERY_MS = 60 * 60_000;
 
 /** Столбцы листов финансиста, считая с нуля (сверено с заголовками 02.11.2026). */
-const FIN_LAYOUT: Record<PlanMp, { sheet: string; range: string; month: number; article: number; orders: number; rub: number; revenue: number; ads: number; marginRub: number }> = {
-  wb: { sheet: 'АБС_WB_артикулы', range: 'A7:BK8000', month: 1, article: 5, orders: 7, rub: 8, revenue: 15, ads: 22, marginRub: 56 },
-  ozon: { sheet: 'ABC_Ozon', range: 'A8:BK8000', month: 1, article: 4, orders: 6, rub: 7, revenue: 15, ads: 23, marginRub: 54 },
+const FIN_LAYOUT: Record<PlanMp, { sheet: string; range: string; month: number; article: number; orders: number; rub: number; revenue: number; ads: number; marginRub: number; sales: number }> = {
+  wb: { sheet: 'АБС_WB_артикулы', range: 'A7:BK8000', month: 1, article: 5, orders: 7, rub: 8, revenue: 15, ads: 22, marginRub: 56, sales: 14 },
+  ozon: { sheet: 'ABC_Ozon', range: 'A8:BK8000', month: 1, article: 4, orders: 6, rub: 7, revenue: 15, ads: 23, marginRub: 54, sales: 14 },
 };
 
 let db: any = null;
@@ -75,6 +75,8 @@ function getDb(): any {
   try { db.exec('ALTER TABLE plan_article ADD COLUMN archived_from TEXT'); } catch { /* столбец уже есть */ }
   // Выручка финансиста (11.11.2026): маржа = маржа ₽ ÷ выручка. Новый столбец — перечитать отчёт сразу.
   try { db.exec('ALTER TABLE plan_fin ADD COLUMN revenue REAL'); db.exec("DELETE FROM plan_meta WHERE key = 'fin:at'"); } catch { /* столбец уже есть */ }
+  // Выкуп финансиста (24.12.2026): «Продажи, шт.» ÷ «Кол-во заказов (шт)», как столбец «Выкупаемость, %» в отчёте.
+  try { db.exec('ALTER TABLE plan_fin ADD COLUMN sales REAL'); db.exec("DELETE FROM plan_meta WHERE key = 'fin:at'"); } catch { /* столбец уже есть */ }
   return db;
 }
 const metaGet = (k: string): string | null => (getDb().prepare('SELECT value FROM plan_meta WHERE key = ?').get(k) as any)?.value ?? null;
@@ -96,26 +98,26 @@ async function refreshFinance(): Promise<void> {
   for (const mp of ['wb', 'ozon'] as const) {
     const L = FIN_LAYOUT[mp];
     const rows = await readSheetRange(FIN_SHEET_ID, `'${L.sheet}'!${L.range}`);
-    const by = new Map<string, { orders: number; rub: number; revenue: number; ads: number; marginRub: number }>();
+    const by = new Map<string, { orders: number; rub: number; revenue: number; ads: number; marginRub: number; sales: number }>();
     for (const r of rows) {
       const m = Number(r?.[L.month]);
       const art = up(r?.[L.article]);
       if (!art || !Number.isInteger(m) || m < 1 || m > 12) continue;
       const key = `${FIN_YEAR}-${String(m).padStart(2, '0')}|${art}`;
-      const x = by.get(key) ?? { orders: 0, rub: 0, revenue: 0, ads: 0, marginRub: 0 };
+      const x = by.get(key) ?? { orders: 0, rub: 0, revenue: 0, ads: 0, marginRub: 0, sales: 0 };
       // Артикул бывает в нескольких строках (несколько ИП): суммируем.
-      x.orders += num(r[L.orders]); x.rub += num(r[L.rub]); x.revenue += num(r[L.revenue]); x.ads += num(r[L.ads]); x.marginRub += num(r[L.marginRub]);
+      x.orders += num(r[L.orders]); x.rub += num(r[L.rub]); x.revenue += num(r[L.revenue]); x.ads += num(r[L.ads]); x.marginRub += num(r[L.marginRub]); x.sales += num(r[L.sales]);
       by.set(key, x);
     }
     if (!by.size) throw new Error(`лист «${L.sheet}» пуст или изменился`);
-    const ins = d.prepare('INSERT INTO plan_fin (mp, month, article, orders, rub, ads, margin_rub, margin_pct, revenue) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)');
+    const ins = d.prepare('INSERT INTO plan_fin (mp, month, article, orders, rub, ads, margin_rub, margin_pct, revenue, sales) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)');
     d.exec('BEGIN');
     try {
       d.prepare('DELETE FROM plan_fin WHERE mp = ?').run(mp);
       for (const [k, x] of by) {
         const [month, art] = k.split('|');
         // Как в таблице: «Маржа с налогом, %» = маржа ÷ выручка. Без выручки (ещё нет выкупов) процента нет.
-        ins.run(mp, month, art, x.orders, x.rub, x.ads, x.marginRub, x.revenue > 0 ? (x.marginRub / x.revenue) * 100 : null, x.revenue);
+        ins.run(mp, month, art, x.orders, x.rub, x.ads, x.marginRub, x.revenue > 0 ? (x.marginRub / x.revenue) * 100 : null, x.revenue, x.sales);
       }
       d.exec('COMMIT');
     } catch (e) { d.exec('ROLLBACK'); throw e; }
@@ -140,18 +142,20 @@ function finByArticle(mp: PlanMp, month: string): Map<string, FinRow> {
 }
 
 /** Последняя известная маржа каждого артикула не позже месяца `month`. */
-function latestMargins(mp: PlanMp, month: string): Map<string, { pct: number; rub: number; rev: number; month: string }> {
-  const rows = getDb().prepare(`SELECT article, month, margin_rub, margin_pct, revenue FROM plan_fin WHERE mp = ? AND month <= ? AND margin_pct IS NOT NULL AND revenue > 0 ORDER BY month DESC`).all(mp, month) as any[];
-  const out = new Map<string, { pct: number; rub: number; rev: number; month: string }>();
-  for (const r of rows) if (!out.has(String(r.article))) out.set(String(r.article), { pct: Number(r.margin_pct), rub: Number(r.margin_rub) || 0, rev: Number(r.revenue) || 0, month: String(r.month) });
+type FinMargin = { pct: number; rub: number; rev: number; month: string; orders: number; sales: number };
+function latestMargins(mp: PlanMp, month: string): Map<string, FinMargin> {
+  const rows = getDb().prepare(`SELECT article, month, margin_rub, margin_pct, revenue, orders, sales FROM plan_fin WHERE mp = ? AND month <= ? AND margin_pct IS NOT NULL AND revenue > 0 ORDER BY month DESC`).all(mp, month) as any[];
+  const out = new Map<string, FinMargin>();
+  for (const r of rows) if (!out.has(String(r.article))) out.set(String(r.article), { pct: Number(r.margin_pct), rub: Number(r.margin_rub) || 0, rev: Number(r.revenue) || 0, month: String(r.month), orders: Number(r.orders) || 0, sales: Number(r.sales) || 0 });
   return out;
 }
 
 /** Маржа всего кабинета за месяц так, как её видит финансист: Σ маржи ÷ Σ выручки по всем строкам листа.
  *  Если за месяц выручки ещё нет — последний месяц, где она есть. */
-function finCabinetMargin(mp: PlanMp, month: string): { rub: number; rev: number } | null {
-  const r = getDb().prepare('SELECT SUM(margin_rub) rub, SUM(revenue) rev FROM plan_fin WHERE mp = ? AND month = (SELECT MAX(month) FROM plan_fin WHERE mp = ? AND month <= ? AND revenue > 0)').get(mp, mp, month) as any;
-  return r && Number(r.rev) > 0 ? { rub: Number(r.rub) || 0, rev: Number(r.rev) } : null;
+type FinCabinet = { rub: number; rev: number; orders: number; sales: number };
+function finCabinetMargin(mp: PlanMp, month: string): FinCabinet | null {
+  const r = getDb().prepare('SELECT SUM(margin_rub) rub, SUM(revenue) rev, SUM(orders) o, SUM(sales) s FROM plan_fin WHERE mp = ? AND month = (SELECT MAX(month) FROM plan_fin WHERE mp = ? AND month <= ? AND revenue > 0)').get(mp, mp, month) as any;
+  return r && Number(r.rev) > 0 ? { rub: Number(r.rub) || 0, rev: Number(r.rev), orders: Number(r.o) || 0, sales: Number(r.s) || 0 } : null;
 }
 
 const STATUS = (s: unknown): PlanStatus => { const v = String(s ?? '').trim(); return v === 'Вывод' ? 'Вывод' : v === 'Новинка' ? 'Новинка' : 'Рабочий'; };
@@ -305,6 +309,7 @@ async function buildMp(mp: PlanMp, month: string): Promise<{ rows: PlanRow[]; ar
       expected: pace.expected, forecast: pace.forecast, needPerDay: pace.needPerDay, pace7, behind: pace.behind,
       ads, drr: factRub > 0 ? (ads / factRub) * 100 : null,
       marginPct: m ? m.pct : null, marginRub: m ? m.rub : null, marginRev: m ? m.rev : null, marginMonth: m ? m.month : null,
+      buyOrders: m ? m.orders : null, buySales: m ? m.sales : null, buyoutPct: m && m.orders > 0 ? (m.sales / m.orders) * 100 : null,
       stock, stockFbo, stockFbs, transit, stockShort: !isPast && stock !== null && remain > stock + (transit ?? 0), stockShortShared: false,
       priceNow, unitCost, costPct: priceNow && unitCost && priceNow > 0 && unitCost > 0 ? (unitCost / priceNow) * 100 : null,
       prevFact: pf === null ? null : Math.round(pf), orders30: sum(article, addDays(today, -30), yesterday).cnt, daily,
@@ -348,7 +353,8 @@ function totalsOf(rows: PlanRow[], month: string, today: string, cabinet?: ({ ru
   const pace = calcPace({ qty, month, today, factToYesterday, factTotal: fact, pace7 });
   const avg = fact > 0 ? factRub / fact : (qty > 0 ? planRub / qty : 0);
   const left = Math.max(0, qty - factToYesterday);
-  const mBase = cabinet ? cabinet.filter((x): x is { rub: number; rev: number } => !!x) : rows.filter(r => r.marginRev !== null && r.marginRev > 0).map(r => ({ rub: r.marginRub ?? 0, rev: r.marginRev ?? 0 }));
+  const mBase = cabinet ? cabinet.filter((x): x is FinCabinet => !!x) : rows.filter(r => r.marginRev !== null && r.marginRev > 0).map(r => ({ rub: r.marginRub ?? 0, rev: r.marginRev ?? 0, orders: r.buyOrders ?? 0, sales: r.buySales ?? 0 }));
+  const bOrd = mBase.reduce((s, x) => s + x.orders, 0), bSold = mBase.reduce((s, x) => s + x.sales, 0);
   const mRub = mBase.reduce((s, x) => s + x.rub, 0), mRev = mBase.reduce((s, x) => s + x.rev, 0);
   const needSum = planned.reduce((s, r) => s + (r.needPerDay ?? 0), 0);
   const rubLeft = Math.max(0, planRub - rows.reduce((s, r) => s + (r.daily.length ? r.daily.filter(x => x.date <= yesterday).reduce((a, x) => a + x.cnt, 0) * (r.fact ? r.factRub / r.fact : 0) : r.factRub), 0));
@@ -359,6 +365,7 @@ function totalsOf(rows: PlanRow[], month: string, today: string, cabinet?: ({ ru
     needPerDay: pace.needPerDay, needRubPerDay: pace.daysLeft > 0 && left >= 0 && qty > 0 ? rubLeft / pace.daysLeft : null, pace7,
     ads, drr: factRub > 0 ? (ads / factRub) * 100 : null,
     marginPct: mRev > 0 ? (mRub / mRev) * 100 : null, marginRub: mRev > 0 ? mRub : null,
+    buyoutPct: bOrd > 0 ? (bSold / bOrd) * 100 : null,
     costPct: costPctOf(rows),
     needSumByArticle: pace.needPerDay === null ? null : needSum,
   };
@@ -393,6 +400,8 @@ function mergeRows(wb: PlanRow[], oz: PlanRow[]): PlanRow[] {
     if (r.marginRev !== null) {
       x.marginRub = (x.marginRub ?? 0) + (r.marginRub ?? 0); x.marginRev = (x.marginRev ?? 0) + r.marginRev;
       x.marginPct = x.marginRev > 0 ? (x.marginRub / x.marginRev) * 100 : null;
+      x.buyOrders = (x.buyOrders ?? 0) + (r.buyOrders ?? 0); x.buySales = (x.buySales ?? 0) + (r.buySales ?? 0);
+      x.buyoutPct = x.buyOrders > 0 ? (x.buySales / x.buyOrders) * 100 : null;
       if (!x.marginMonth || (r.marginMonth && r.marginMonth > x.marginMonth)) x.marginMonth = r.marginMonth;
     }
     x.qty += r.qty; x.planRub += r.planRub; x.fact += r.fact; x.factRub += r.factRub; x.ads += r.ads;

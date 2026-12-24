@@ -30,7 +30,7 @@ const ddmm = (d: string | null) => (d ? `${d.slice(8, 10)}.${d.slice(5, 7)}` : '
 const moscowMonth = () => new Date(Date.now() + 3 * 3_600_000).toISOString().slice(0, 7);
 
 type Filter = 'all' | 'behind' | 'outside' | 'loss' | 'new' | 'short';
-type SortKey = 'planRub' | 'factRub' | 'qty' | 'fact' | 'pct' | 'forecast' | 'pace7' | 'drr' | 'marginPct' | 'costPct' | 'article';
+type SortKey = 'planRub' | 'factRub' | 'qty' | 'fact' | 'pct' | 'forecast' | 'pace7' | 'drr' | 'marginPct' | 'buyoutPct' | 'costPct' | 'article';
 type PostFn = (path: string, body: object) => Promise<any | null>;
 const SOURCE: Record<string, string> = {
   manual: 'плановая цена', frozen: 'зафиксирован', avg7: 'чек за 7 дней', avg30: 'чек за 30 дней', avg90: 'чек за 90 дней', none: 'задайте цену',
@@ -292,6 +292,7 @@ function MonthPlan({ view, month, setMonth }: { view: PlanView; month: string; s
                     <th className="l" title="Чёрная риска: сколько должно быть к вчерашнему дню при ровных продажах">{sortBtn('pct', 'Выполнение')}</th>
                     <th>{sortBtn('drr', 'Реклама', 'Расход на рекламу ÷ заказы в рублях')}</th>
                     <th>{sortBtn('marginPct', 'Маржа', 'Из отчёта финансиста: маржа ÷ выручка товара, последний месяц с продажами')}</th>
+                    <th>{sortBtn('buyoutPct', 'Выкуп', 'Из отчёта финансиста за тот же месяц, что и маржа: продажи, шт ÷ заказы, шт. Обновляется, когда финансист обновляет отчёт')}</th>
                     <th>{sortBtn('costPct', 'Себест.', 'Себестоимость из «Склада» ÷ текущая цена в кабинете продавца (без СПП). Цена обновляется несколько раз в день')}</th>
                     <th className="l">Статус</th>
                     <th aria-label="Действия" />
@@ -311,6 +312,7 @@ function MonthPlan({ view, month, setMonth }: { view: PlanView; month: string; s
                     <td className="l"><Progress p={t.pct} tone={pctClass(t.pct, t.expected, t.qty)} expected={t.expected} qty={t.qty} showMark={data.period === 'current'} outside={false} /></td>
                     <td>{pct1(t.drr)}</td>
                     <td>{pct1(t.marginPct)}</td>
+                    <td title="Весь кабинет по отчёту финансиста, тот же месяц, что и маржа">{pct1(t.buyoutPct)}</td>
                     <td title="Средняя по товарам с планом, с весом плана в штуках">{pct1(t.costPct)}</td>
                     <td />
                     <td />
@@ -479,7 +481,7 @@ function PlanLine({ r, data, open, onToggle, post, onArchive }: { r: PlanRow; da
         <td className="pq" onClick={r.mp === 'all' ? undefined : e => e.stopPropagation()}>
           {r.mp === 'all'
             ? <>{n0(r.qty)}{(r.wb || r.ozon) && <div className="cm-sub">WB {n0(r.wb?.qty ?? 0)} · Ozon {n0(r.ozon?.qty ?? 0)}</div>}</>
-            : <NumInput value={r.qty} disabled={!canNumbers} label={`План ${r.article}`} onSave={saveQty} />}
+            : <NumInput value={r.qty} disabled={!canNumbers} width={78} label={`План ${r.article}`} onSave={saveQty} />}
         </td>
         <td className="pm">{n0(r.fact)}{r.mp === 'all' && (r.wb || r.ozon) && <div className="cm-sub">WB {n0(r.wb?.fact ?? 0)} · Ozon {n0(r.ozon?.fact ?? 0)}</div>}</td>
         <td className="pq" title={SOURCE[r.priceSource]} onClick={priceEditable ? e => e.stopPropagation() : undefined}>
@@ -492,6 +494,7 @@ function PlanLine({ r, data, open, onToggle, post, onArchive }: { r: PlanRow; da
         <td className="l"><Progress p={r.pct} tone={rowTone(r, data)} expected={r.expected} qty={r.qty} showMark={data.period === 'current'} outside={r.fact > 0} /></td>
         <td className="pq">{pct1(r.drr)}</td>
         <td className={`pq ${r.marginPct !== null && r.marginPct < 0 ? 'bad' : r.marginPct !== null && r.marginPct < 15 ? 'warn' : ''}`} title={r.marginMonth ? `Отчёт финансиста, ${shortMonth(r.marginMonth)}` : undefined}>{pct1(r.marginPct)}</td>
+        <td className="pq" title={r.buyoutPct === null ? 'В отчёте финансиста нет заказов по товару' : `Отчёт финансиста${r.marginMonth ? `, ${shortMonth(r.marginMonth)}` : ''}: продано ${n0(r.buySales)} из ${n0(r.buyOrders)} заказанных`}>{pct1(r.buyoutPct)}</td>
         <td className="pq" title={r.costPct === null ? (r.mp === 'all' ? 'Цены на площадках разные — выберите WB или Ozon' : !r.unitCost ? 'Нет себестоимости в «Складе»' : 'Нет цены в кабинете') : `Себестоимость ${rub(r.unitCost)} ÷ цена в кабинете ${rub(r.priceNow)}`}>{pct1(r.costPct)}</td>
         <td className="l" onClick={e => e.stopPropagation()}>
           {can && !r.isNew
@@ -508,7 +511,7 @@ function PlanLine({ r, data, open, onToggle, post, onArchive }: { r: PlanRow; da
           </span>
         </td>
       </tr>
-      {open && <tr className="plan-detail"><td colSpan={15}><Detail r={r} data={data} post={post} /></td></tr>}
+      {open && <tr className="plan-detail"><td colSpan={16}><Detail r={r} data={data} post={post} /></td></tr>}
     </Fragment>
   );
 }
@@ -530,6 +533,7 @@ function Detail({ r, data, post }: { r: PlanRow; data: PlanResponse; post: PostF
           <dt>Откуда чек плана</dt><dd>{SOURCE[r.priceSource]}</dd>
           {r.prevFact !== null && <><dt>Заказов в прошлом месяце</dt><dd>{n0(r.prevFact)} шт</dd></>}
           {r.marginMonth && <><dt>Маржа за</dt><dd>{shortMonth(r.marginMonth)}</dd></>}
+          {r.buyoutPct !== null && <><dt>Выкуп</dt><dd>{n0(r.buySales)} из {n0(r.buyOrders)} шт</dd></>}
         </dl>
         {r.isNew && canNumbers && (
           <>
@@ -543,10 +547,10 @@ function Detail({ r, data, post }: { r: PlanRow; data: PlanResponse; post: PostF
         {canNumbers && r.hasLine && <button className="btn" onClick={() => post('remove', { article: r.article })}><TrashIcon size={17} /> Убрать из плана</button>}
       </div>
       {days.length > 0 ? (
-        <table className="cm-table">
+        <div className="plan-days"><table className="cm-table">
           <thead><tr><th className="l">День</th><th>Заказы</th><th>Накоплено</th><th>% плана</th></tr></thead>
           <tbody>{days.map(d => <tr key={d.date}><td className="l">{ddmm(d.date)}</td><td>{n0(d.cnt)}</td><td><b>{n0(d.cum)}</b></td><td>{r.qty > 0 ? pct(d.cum / r.qty * 100) : '–'}</td></tr>)}</tbody>
-        </table>
+        </table></div>
       ) : <p className="muted">По дням: {data.factSource === 'finance' ? 'за этот месяц есть только итог из отчёта финансиста.' : 'заказов пока нет.'}</p>}
     </div>
   );

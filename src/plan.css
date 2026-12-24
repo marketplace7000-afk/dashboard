@@ -69,8 +69,14 @@
 .plan-exp { border: 0; background: transparent; color: var(--muted); cursor: pointer; padding: 4px; }
 
 .plan-detail > td { background: var(--accent-soft, #e8effd) !important; white-space: normal; text-align: left; }
-.plan-det { display: flex; flex-wrap: wrap; gap: 24px; align-items: flex-start; position: sticky; left: 12px; max-width: min(1100px, 88vw); }
-.plan-det-side { display: flex; flex-direction: column; gap: 12px; flex: 1 1 300px; max-width: 420px; }
+.plan-det { display: flex; flex-wrap: wrap; gap: 28px; align-items: flex-start; position: sticky; left: 12px; width: min(1600px, calc(100vw - 360px)); text-align: left; }
+/* 24.12.2026: сводка товара — две колонки на ~2/3 ширины, чтобы раскрытая строка была ниже. */
+.plan-det-side { display: flex; flex-direction: column; gap: 14px; flex: 2 1 640px; min-width: 0; }
+/* По дням — своя прокрутка, чтобы раскрытая строка не тянулась вниз на весь месяц. */
+.plan-days { flex: 1 1 340px; max-height: 270px; overflow: auto; background: #fff; border: 1px solid var(--border); border-radius: 12px; }
+.plan-days .cm-table { width: 100%; }
+.plan-days thead th { position: sticky; top: 0; background: #fff; z-index: 1; }
+.plan-det-side label { text-align: left; }
 .plan-det-side label, .plan-add-grid label { display: flex; flex-direction: column; gap: 5px; font-size: 17px; color: var(--muted); }
 .plan-txt { font-size: 18px; color: var(--text); width: 100%; box-sizing: border-box; }
 .plan-inline { display: flex; gap: 8px; align-items: center; }
@@ -119,7 +125,10 @@
 .p-prog .plan-prog { width: 100%; margin: 0; height: 5px; border-radius: 3px; }
 .p-prog .plan-prog i { border-radius: 3px; }
 .p-prog .plan-prog u { top: -3px; height: 11px; }
-.plan-facts { display: grid; grid-template-columns: auto auto; gap: 4px 14px; font-size: 17px; margin: 0; }
+.plan-facts { display: grid; grid-template-columns: max-content 1fr max-content 1fr; gap: 8px 16px; font-size: 17px; margin: 0; padding: 14px 18px; background: #fff; border: 1px solid var(--border); border-radius: 12px; }
+.plan-facts dt { text-align: left; }
+.plan-facts dd:nth-of-type(odd) { padding-right: 20px; border-right: 1px solid #eef0f3; }
+@media (max-width: 900px) { .plan-facts { grid-template-columns: auto auto; } .plan-facts dd:nth-of-type(odd) { padding-right: 0; border-right: 0; } }
 .plan-facts dt { color: var(--muted); }
 .plan-facts dd { margin: 0; font-weight: 600; text-align: right; font-variant-numeric: tabular-nums; }
 
@@ -136,3 +145,9 @@
 
 .rnp-plan { display: flex; flex-wrap: wrap; align-items: baseline; gap: 8px 28px; font-size: 17px; }
 .rnp-plan.low { border-left: 4px solid var(--bad); }
+
+/* 24.12.2026: Остаток…Факт, шт стоят плотнее — место под столбец «Выкуп» между «Маржой» и «Себест.». */
+.plan-table.cm-table.cm-list > thead > tr > th:nth-child(n+2):nth-child(-n+6),
+.plan-table.cm-table.cm-list > tbody > tr.cm-row > td:nth-child(n+2):nth-child(-n+6) { padding-left: 5px; padding-right: 5px; }
+.plan-table.cm-table.cm-list > thead > tr > th:nth-child(n+11):nth-child(-n+14),
+.plan-table.cm-table.cm-list > tbody > tr.cm-row > td:nth-child(n+11):nth-child(-n+14) { padding-left: 8px; padding-right: 8px; }

@@ -29,6 +29,7 @@ const OZON = { result: { details: [
   const dir = mkdtempSync(join(tmpdir(), 'fin-oz-'));
   process.env.CACHE_DIR = dir;
   const f = await import('../api/_lib/finance');
+  const finDb = f.finDb;
   const z = await import('../api/_lib/financeOzon');
   try {
     const weeks = z.parseWeeks(OZON);
@@ -62,6 +63,22 @@ const OZON = { result: { details: [
     const paidWeeks = z.parseWeeks({ result: { details: [...OZON.result.details, det('2026-11-23', '2026-11-29', 12086572, 2328112)] } });
     const later = z.applyPayouts(paidWeeks, '2026-11-25', new Date('2026-11-25T05:06:00Z'));
     check('выплата пришла — подсказка в комментарии, статус прежний', [later.hinted >= 1, by(r25.id).comment.includes('выплачено 2 328 112 ₽'), by(r25.id).status], [true, true, 'Подтверждено']);
+
+    // 28.12: владелец перетащил выплату на другой день (Ozon платит раньше/позже из-за праздников) — сверка дату не возвращает,
+    // меняет только сумму; и после правки суммы следующая сверка тоже дату не трогает
+    const n09m = f.saveOp({ ...n09!, date: '2026-12-07' }, 'Владелец');
+    z.applyPayouts(paidWeeks, '2026-11-25', new Date('2026-11-25T09:06:00Z'));
+    check('перетащенная руками выплата осталась на дате владельца', by(n09m.id).date, '2026-12-07');
+    const moreWeeks = paidWeeks.map(w => (w.begin === '2026-11-16' ? { ...w, invoice: w.invoice + 1000 } : w));
+    z.applyPayouts(moreWeeks, '2026-11-25', new Date('2026-11-25T15:06:00Z'));
+    check('сумма обновилась, дата владельца осталась, «кто правил» — владелец', [by(n09m.id).plan, by(n09m.id).date, by(n09m.id).updatedBy], [5172321, '2026-12-07', 'Владелец']);
+    z.applyPayouts(moreWeeks, '2026-11-26', new Date('2026-11-26T05:06:00Z'));
+    check('и на следующий день дата не вернулась', by(n09m.id).date, '2026-12-07');
+    // строку, которую ставил сам агент, он по-прежнему двигает по графику
+    const own = f.allOps().find(o => o.key === 'OZ#2026-12-16')!;
+    finDb().prepare("UPDATE fin_op SET date = '2026-12-18', updated_by = 'Ozon API' WHERE id = ?").run(own.id);
+    z.applyPayouts(moreWeeks, '2026-11-26', new Date('2026-11-26T09:06:00Z'));
+    check('строку агента сверка ставит на дату по графику', by(own.id).date, '2026-12-16');
   } finally { f.closeFinDb(); rmSync(dir, { recursive: true, force: true }); }
   if (fails) { console.error(`check-fin-ozon: ошибок ${fails}`); process.exit(1); }
   console.log('check-fin-ozon: всё верно');

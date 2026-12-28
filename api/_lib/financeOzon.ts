@@ -16,11 +16,13 @@
  *     есть строка с ключом — правим сумму и подпись; есть строка Ozon без ключа или с прогнозом в пределах ±6 дней — берём её;
  *     нет — добавляем «Подтверждено»;
  *   • выплата пришла (есть payments в неделе даты выплаты) — подсказка в комментарии «отметьте Исполнено».
+ * 28.12.2026: дату, которую человек поставил руками (перетащил строку), не трогаем — правим только сумму. Ozon двигает выплаты
+ *   на праздники (28.12 вместо 30.12, январь после каникул), а правило «среда» этого не знает: раньше сверка возвращала строку назад.
  * «Исполнено» и факт не трогаем никогда — их ставит человек. Строки, где уже стоит «Исполнено» или факт, не меняем.
  * Сбой Ozon — календарь не трогаем, пишем в журнал и в fin_setting 'ozon_payouts_state' (его читает сторож).
  */
 import { dayNum, dayStr, mskToday, type FinOp } from '../../shared/finance';
-import { allOps, finDb, saveOp } from './finance';
+import { allOps, autoOwned, finDb, saveOp } from './finance';
 import { fetchWithRetry } from './fetchRetry';
 
 const WHO = 'Ozon API';
@@ -95,12 +97,16 @@ export function applyPayouts(weeks: OzWeek[], today: string, now = new Date()): 
     used.add(row.id);
     if (row.status === 'Исполнено' || row.fact !== null) continue;   // человек уже отметил — не трогаем
     const plan = Math.round(p.amount);   // до рубля, как в кабинете и остальном календаре: копейки не повод править строку
-    const changed = row.plan !== plan || row.date !== p.date || row.descr !== descr || row.key !== key;
+    const keepDate = row.key === key && !autoOwned(row);   // дату двигал человек — оставляем его дату
+    const date = keepDate ? row.date : p.date;
+    const changed = row.plan !== plan || row.date !== date || row.descr !== descr || row.key !== key;
     const comment = (changed || hint) ? base + hint : row.comment;
     if (!changed && (!hint || row.comment.includes(hint.trim()))) continue;   // подсказка уже стоит — не переписываем ради новой отметки времени
     const prev = row.plan !== plan ? ` (было ${rub(row.plan)})` : '';
-    saveOp({ ...row, date: p.date, plan, descr, comment: comment + prev, status: row.status === 'Прогноз' || row.status === 'План' ? 'Подтверждено' : row.status }, WHO);
+    saveOp({ ...row, date, plan, descr, comment: comment + prev + (keepDate && date !== p.date ? ` · дата ${ddmm(date)} поставлена вручную, по графику Ozon ${ddmm(p.date)}` : ''), status: row.status === 'Прогноз' || row.status === 'План' ? 'Подтверждено' : row.status }, WHO);
     if (row.key !== key) finDb().prepare('UPDATE fin_op SET key = ? WHERE id = ?').run(key, row.id);   // ключ из интерфейса не меняется — ставим сами
+    // сумму поправил агент, но дата осталась человеческой — «кто правил» возвращаем, иначе следующая сверка снова сдвинет дату
+    if (keepDate) finDb().prepare('UPDATE fin_op SET updated_by = ? WHERE id = ?').run(row.updatedBy, row.id);
     if (changed) res.updated++; if (hint) res.hinted++;
   }
   return res;

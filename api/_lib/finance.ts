@@ -401,7 +401,8 @@ export function wbPayLag(ops: FinOp[] = allOps()): { lag: number; seen: number[]
   return { lag: Math.min(WB_LAG_MAX, Math.max(WB_LAG_MIN, med)), seen };
 }
 /** Строку календаря двигает только программа: её последним правил агент WB или прогноз (человек мог сдвинуть дату сам — тогда не трогаем). */
-export const autoOwned = (o: FinOp) => o.updatedBy === 'WB API' || o.updatedBy === 'Прогноз выплат';
+/** Строку последним правил агент (а не человек) — её дату агент вправе двигать. */
+export const autoOwned = (o: FinOp) => o.updatedBy === 'WB API' || o.updatedBy === 'Ozon API' || o.updatedBy === 'Прогноз выплат';
 const PAYOUT_FC = [
   { cat: 'Выплата Ozon', pre: 'OZ#', wd: 3, descr: 'Ozon Avto Vibe · прогноз недельной выплаты', who: 'Прогноз выплат' },
   { cat: 'Выплата Wildberries', pre: 'WB#', wd: 2, descr: 'WB ИП Алешко · прогноз недельной выплаты', who: 'Прогноз выплат' },

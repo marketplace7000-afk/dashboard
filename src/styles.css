@@ -2330,9 +2330,30 @@ code {
 .db-prod-d { font-weight: 600; font-size: var(--db-body); white-space: nowrap; }
 
 /* Товары по выручке (components/RevenueTiers.tsx): таблица ступеней и окно со списком */
-.db-rt-num { border: 0; background: transparent; color: var(--db-acc); font-size: inherit; font-weight: inherit; padding: 2px 8px; margin: -2px -8px; border-radius: var(--db-r-s); cursor: pointer; text-decoration: underline; text-underline-offset: 4px; font-variant-numeric: tabular-nums; }
+.db-rt-cols { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; }
+.db-rt-col { min-width: 0; border: 1px solid var(--db-line); border-radius: var(--db-r-m); padding: 16px 18px 12px; }
+.db-rt-col h3 { margin: 0 0 14px; font-size: var(--db-em); font-weight: 600; line-height: 1.25; display: flex; align-items: center; justify-content: center; }
+.db-rt-stats { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); background: var(--db-surf); border-radius: var(--db-r-s); padding: 12px 0; margin-bottom: 10px; }
+.db-rt-stats > div { min-width: 0; padding: 0 8px; display: flex; flex-direction: column; align-items: center; justify-content: space-between; gap: 4px; text-align: center; }
+.db-rt-stats > div + div { border-left: 1px solid var(--db-line); }
+.db-rt-stats span { flex: 1; display: flex; align-items: center; font-size: max(15px, var(--db-small)); line-height: 1.3; color: var(--db-muted); }
+.db-rt-stats b, .db-rt-num { font-size: var(--db-em); font-weight: 600; line-height: 1.3; white-space: nowrap; }
+.db-rt-num { border: 0; background: transparent; color: var(--db-acc); padding: 0 8px; border-radius: var(--db-r-s); cursor: pointer; text-decoration: underline; text-underline-offset: 4px; font-variant-numeric: tabular-nums; }
 .db-rt-num:hover { background: var(--db-acc-soft); }
-.db-rt-num:focus-visible, .db-rt-close:focus-visible, .db-rt-n a:focus-visible { outline: 2px solid var(--db-acc); outline-offset: 2px; }
+.db-rt-tier { width: 100%; display: grid; grid-template-columns: minmax(0, 11.5em) minmax(0, 1fr) 56px; gap: 14px; align-items: center; min-height: 44px; padding: 4px 6px; border: 0; border-radius: var(--db-r-s); background: transparent; color: inherit; font-size: var(--db-cap); text-align: left; }
+button.db-rt-tier { cursor: pointer; }
+button.db-rt-tier:hover { background: var(--db-acc-soft); }
+.db-rt-tier.off { color: var(--db-muted); }
+.db-rt-bar { height: 12px; border-radius: 6px; background: var(--db-surf); overflow: hidden; }
+.db-rt-bar i { display: block; height: 100%; border-radius: 6px; }
+.db-rt-bar i.wb { background: var(--db-wb); }
+.db-rt-bar i.ozon { background: var(--db-oz); }
+.db-rt-c { text-align: center; font-size: var(--db-body); font-weight: 600; }
+button.db-rt-tier .db-rt-c { color: var(--db-acc); text-decoration: underline; text-underline-offset: 4px; }
+.db-rt-tier.off .db-rt-c { font-weight: 400; }
+.db-rt > .db-note, .db-rt > .db-rt-err { text-align: center; }
+.db-rt > .db-card-h { flex-direction: column; align-items: center; text-align: center; }
+.db-rt-num:focus-visible, .db-rt-tier:focus-visible, .db-rt-close:focus-visible, .db-rt-n a:focus-visible { outline: 2px solid var(--db-acc); outline-offset: 2px; }
 .db-rt-zero { color: var(--db-muted); font-weight: 400; }
 .db-rt .db-note, .db-rt-n span, .db-rt-s span { font-size: max(15px, var(--db-small)); }
 .db-rt-err { color: var(--db-bad); font-size: var(--db-cap); margin-top: 14px; }
@@ -2358,7 +2379,11 @@ code {
   .db.db-rt-back { padding: 10px; }
   .db-rt-head { padding: 14px 16px; }
   .db-rt-list { padding: 0 16px; }
-  .db-rt .db-tbl, .db-rt .db-tbl th { font-size: var(--db-cap); }
+  .db-rt-cols { grid-template-columns: minmax(0, 1fr); }
+  .db-rt-col { padding: 14px 10px 8px; }
+  .db-rt-stats > div { padding: 0 5px; }
+  .db-rt-num { padding: 0; }
+  .db-rt-tier { grid-template-columns: minmax(0, 11.6em) minmax(0, 1fr) 32px; gap: 10px; }
   .db { --db-small: 14px; --db-cap: 15px; --db-body: 17px; --db-em: 18px; --db-h2: 21px; --db-big: 32px; gap: 14px; }
   .db-tiles, .db-row-2 { grid-template-columns: minmax(0, 1fr); }
   .db-card { padding: 16px; }

@@ -23,12 +23,7 @@ type View = { state: 'loading' | 'ok' | 'error' | 'nodata'; data: RnpSummary | n
 
 const MPS: Mp[] = ['wb', 'ozon'];
 const MP_NAME: Record<Mp, string> = { wb: 'Wildberries', ozon: 'Ozon' };
-const ROWS: { key: RowKey; label: string }[] = [
-  ...REVENUE_TIERS,
-  { key: 'all', label: 'Всего SKU с заказами' },
-  { key: 'strong', label: 'Доля товаров от 300 тыс. ₽, %' },
-];
-const listLabel = (k: RowKey) => k === 'strong' ? 'Товары от 300 тыс. ₽' : k === 'all' ? 'Все SKU с заказами' : ROWS.find(r => r.key === k)!.label;
+const listLabel = (k: RowKey) => k === 'strong' ? 'Товары от 300 тыс. ₽' : k === 'all' ? 'Все SKU с заказами' : REVENUE_TIERS.find(t => t.key === k)!.label;
 const pct2 = (v: number) => `${v.toLocaleString('ru-RU', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} %`;
 const articles = (n: number) => {
   const a = n % 10, b = n % 100;
@@ -103,15 +98,28 @@ export function RevenueTiers({ from, to, tick }: { from: string; to: string; tic
     const c = views[mp].calc;
     return !c ? [] : row === 'all' ? c.all : row === 'strong' ? c.strong : c.tiers[row];
   };
-  const cell = (mp: Mp, row: RowKey) => {
+  const openList = (mp: Mp, row: RowKey) => () => setOpen({ mp, row });
+  const hint = (mp: Mp, row: RowKey, text: string) => `${MP_NAME[mp]}, ${listLabel(row)}: ${text}. Показать список`;
+  /** Крупная цифра вверху половины: «Всего SKU» или доля; с товарами — кнопка, ноль — обычный текст. */
+  const stat = (mp: Mp, row: 'all' | 'strong') => {
     const v = views[mp];
-    if (!v.calc) return v.state === 'loading' ? '…' : '—';
+    if (!v.calc || (row === 'strong' && v.calc.strongPct === null)) return <b>{v.state === 'loading' ? '…' : '—'}</b>;
     const n = itemsOf(mp, row).length;
-    if (row === 'strong' && v.calc.strongPct === null) return '—';
     const text = row === 'strong' ? pct2(v.calc.strongPct!) : n.toLocaleString('ru-RU');
-    if (!n) return <span className="db-rt-zero">{text}</span>;
-    return <button type="button" className="db-rt-num" onClick={() => setOpen({ mp, row })}
-      aria-label={`${MP_NAME[mp]}, ${listLabel(row)}: ${text}. Показать список`}>{text}</button>;
+    return n ? <button type="button" className="db-rt-num" onClick={openList(mp, row)} aria-label={hint(mp, row, text)}>{text}</button>
+      : <b className="db-rt-zero">{text}</b>;
+  };
+  /** Строка ступени: подпись, полоса (доля от всех SKU площадки), число. Нажимается вся строка. */
+  const tierRow = (mp: Mp, key: TierKey, label: string) => {
+    const v = views[mp];
+    const n = itemsOf(mp, key).length;
+    const body = (<>
+      <span className="db-rt-l">{label}</span>
+      <span className="db-rt-bar" aria-hidden="true"><i className={mp} style={{ width: v.calc?.all.length ? `${n / v.calc.all.length * 100}%` : 0 }} /></span>
+      <span className="db-rt-c">{v.calc ? n.toLocaleString('ru-RU') : v.state === 'loading' ? '…' : '—'}</span>
+    </>);
+    return n ? <button key={key} type="button" className="db-rt-tier" onClick={openList(mp, key)} aria-label={hint(mp, key, String(n))}>{body}</button>
+      : <div key={key} className="db-rt-tier off">{body}</div>;
   };
 
   const failed = MPS.filter(mp => views[mp].state === 'error');
@@ -130,35 +138,25 @@ export function RevenueTiers({ from, to, tick }: { from: string; to: string; tic
         <h2>Товары по выручке</h2>
         <span className="db-sub">{range}{shown.to === today && ' · с сегодняшним днём'}</span>
       </div>
-      <div className="db-tbl-wrap">
-        <table className="db-tbl">
-          <thead><tr>
-            <th>Показатель</th>
-            {MPS.map(mp => <th key={mp} className="r"><i className={`db-dot ${mp}`} />{MP_NAME[mp]}</th>)}
-          </tr></thead>
-          <tbody>
-            <tr>
-              <td>Средний чек</td>
-              {MPS.map(mp => {
-                const v = views[mp];
-                return <td key={mp} className="r">{v.calc?.avgCheck != null ? fmtRub(v.calc.avgCheck) : v.state === 'loading' ? '…' : '—'}</td>;
-              })}
-            </tr>
-            {ROWS.map(r => (
-              <tr key={r.key} className={r.key === 'all' || r.key === 'strong' ? 'db-tbl-strong' : ''}>
-                <td>{r.label}</td>
-                {MPS.map(mp => <td key={mp} className="r">{cell(mp, r.key)}</td>)}
-              </tr>
-            ))}
-          </tbody>
-        </table>
+      <div className="db-rt-cols">
+        {MPS.map(mp => (
+          <div key={mp} className="db-rt-col">
+            <h3><i className={`db-dot ${mp}`} />{MP_NAME[mp]}</h3>
+            <div className="db-rt-stats">
+              <div><span>Средний чек</span><b>{views[mp].calc?.avgCheck != null ? fmtRub(views[mp].calc!.avgCheck!) : views[mp].state === 'loading' ? '…' : '—'}</b></div>
+              <div><span>Всего SKU с заказами</span>{stat(mp, 'all')}</div>
+              <div><span>Доля товаров от 300 тыс. ₽</span>{stat(mp, 'strong')}</div>
+            </div>
+            {REVENUE_TIERS.map(t => tierRow(mp, t.key, t.label))}
+          </div>
+        ))}
       </div>
       {failed.map(mp => <div key={mp} className="db-rt-err" role="alert">Данные {MP_NAME[mp]} не получены. Нажмите «Обновить» вверху страницы или зайдите позже.</div>)}
       {nodata.map(mp => <div key={mp} className="db-rt-err">{MP_NAME[mp]}: за этот период в базе ещё нет данных о заказах.</div>)}
       {gaps.map(g => <div key={g.mp} className="db-rt-err">{MP_NAME[g.mp]}: нет данных о заказах за {g.n} дн. периода — суммы товаров занижены.</div>)}
       <div className="db-note">
         Выручка — сумма заказов по цене продавца, до СПП, без вычета отмен и возвратов.
-        Товары без себестоимости в таблице «Склад» не учитываются. Нажмите на число, чтобы увидеть список товаров.
+        Товары без себестоимости в таблице «Склад» не учитываются. Полоса — доля ступени среди всех товаров площадки. Нажмите на строку или число, чтобы увидеть список товаров.
       </div>
       {open && opened.length > 0 && (
         <ListWindow title={`${MP_NAME[open.mp]} · ${listLabel(open.row)}`} items={opened} onClose={() => setOpen(null)}

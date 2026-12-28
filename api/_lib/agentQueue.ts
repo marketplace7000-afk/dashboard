@@ -414,6 +414,12 @@ const DEFAULT_SCHEDULES: { type: AgentTaskType; marketplace: 'wb' | 'ozon'; cron
   { type: 'competitor_watch', marketplace: 'ozon', cron: '45 14,16 * * *', light: true },
   // 07.11.2026: места в живом поиске Ozon (≈15 мин на 35 товаров) — в 04:30, когда другие агенты не работают.
   { type: 'competitor_watch', marketplace: 'ozon', cron: '30 4 * * *', positions: true },
+  // 28.12.2026: «Финансы» — даты выплат из кабинетов (Ozon «Баланс», WB «История платежей»), 2 страницы ~1–2 мин.
+  // Минуты выдал диспетчер API: 09:10 (после Baloo 09:08, до отзывов Ozon 09:20) и 15:40 (после Baloo 15:38). Ozon и WB — по очереди.
+  { type: 'payout_dates', marketplace: 'ozon', cron: '10 9 * * *' },
+  { type: 'payout_dates', marketplace: 'wb', cron: '10 9 * * *' },
+  { type: 'payout_dates', marketplace: 'ozon', cron: '40 15 * * *' },
+  { type: 'payout_dates', marketplace: 'wb', cron: '40 15 * * *' },
 ];
 /** Старые расписания по умолчанию, которые заменены новыми: переписать cron, а не плодить дубли. */
 const RESCHEDULED: Record<string, string> = { '40 11,16 * * *': '20 11 * * *', '50 11,16 * * *': '15 11 * * *' };
@@ -426,7 +432,7 @@ function ensureDefaultSchedules(d: any): void {
   for (const s of DEFAULT_SCHEDULES) {
     const exists = d.prepare(`SELECT 1 FROM agent_schedules WHERE type = ? AND json_extract(params, '$.marketplace') = ?
       AND COALESCE(json_extract(params, '$.light'), 0) = ? AND COALESCE(json_extract(params, '$.positions'), 0) = ?
-      AND (? = 0 OR cron = ?)`).get(s.type, s.marketplace, s.light ? 1 : 0, s.positions ? 1 : 0, s.light ? 1 : 0, s.cron);
+      AND (? = 0 OR cron = ?)`).get(s.type, s.marketplace, s.light ? 1 : 0, s.positions ? 1 : 0, s.light || s.type === 'payout_dates' ? 1 : 0, s.cron);
     if (exists) continue;
     d.prepare('INSERT INTO agent_schedules(type, params, cron, enabled, next_run_at, created_at) VALUES (?, ?, ?, 1, ?, ?)')
       .run(s.type, J(s.light ? { marketplace: s.marketplace, light: true } : s.positions ? { marketplace: s.marketplace, positions: true } : { marketplace: s.marketplace }), s.cron, nextCronRun(s.cron, now()), now());

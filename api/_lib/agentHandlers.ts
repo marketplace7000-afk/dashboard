@@ -126,6 +126,18 @@ export async function handleAgentApi(req: VercelRequest, res: VercelResponse, re
     return;
   }
 
+  // «Финансы» (сценарий payout_dates, 28.12.2026): даты выплат из кабинетов Ozon и WB → платёжный календарь.
+  if (what === 'payout-dates-ingest') {
+    try {
+      const { ingestCabinetPayouts } = await import('./financeCabinet');
+      res.status(200).json({ ok: true, ...ingestCabinetPayouts(b ?? {}) });
+    } catch (e) {
+      console.warn('[finance-cabinet] приём дат выплат от агента:', (e as Error).message);
+      res.status(500).json({ ok: false, error: (e as Error).message });
+    }
+    return;
+  }
+
   // «Закупки» → «Сезонность» (сценарий season_collect, 21.11.2026): частоты запросов по месяцам из кабинета Ozon и Вордстата.
   if (what === 'season-ingest') {
     const { saveAgentRows } = await import('./season');
@@ -254,6 +266,7 @@ export async function handleAgentApi(req: VercelRequest, res: VercelResponse, re
     if (action === 'fail') {
       const u = failTask(id, String(b?.error ?? 'unknown'), !!b?.retryable, b?.pause);
       res.status(200).json({ ok: true, status: u?.status });
+      if (t.type === 'payout_dates') void import('./financeCabinet').then(m => m.noteCabinetFail((t.params as any)?.marketplace === 'wb' ? 'wb' : 'ozon', String(b?.error ?? ''))).catch(e => console.warn('[finance-cabinet] сбой агента не записан:', (e as Error)?.message));
       if (t.type === 'season_collect') void import('./season').then(m => m.agentChunkDone(`сбой: ${String(b?.error ?? '')}`, false)).catch(e => console.warn('[season] сбой агента не записан:', (e as Error)?.message));
       return;
     }

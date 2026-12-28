@@ -392,6 +392,13 @@ export function autoLoanSkip(): Set<string> {
  */
 export const WB_KEY_LAG = 22, WB_LAG_MIN = 15, WB_LAG_MAX = 30;
 export function wbPayLag(ops: FinOp[] = allOps()): { lag: number; seen: number[] } {
+  // 28.12.2026: если агент на Mac за последние 2 недели читал «Историю платежей» WB — берём срок оттуда
+  // (WB в декабре платил через 9 дней, меньше прежнего нижнего предела 15).
+  try {
+    const r = finDb().prepare("SELECT v FROM fin_setting WHERE k = 'wb_cabinet_lag'").get() as { v: string } | undefined;
+    const c = r ? JSON.parse(r.v) : null;
+    if (c && Number(c.lag) > 0 && Date.now() - Date.parse(c.at) < 14 * 86_400_000) return { lag: Math.min(WB_LAG_MAX, Math.max(3, Number(c.lag))), seen: [Number(c.lag)] };
+  } catch (e) { console.warn('[finance-wb] срок выплат из кабинета не прочитан:', (e as Error).message); }
   const done = ops.filter(o => o.cat === 'Выплата Wildberries' && o.status === 'Исполнено' && /^WB#\d{4}-\d{2}-\d{2}$/.test(o.key ?? ''))
     .map(o => ({ nominal: o.key!.slice(3), date: o.date })).sort((a, b) => a.nominal.localeCompare(b.nominal)).slice(-3);
   const seen = done.map(x => dayNum(x.date) - (dayNum(x.nominal) - WB_KEY_LAG));
@@ -986,6 +993,7 @@ export async function handleFinance(parts: string[], method: string, query: any,
       if (a === 'yougile') { const m = await import('./financeYougile'); return { status: 200, json: { ok: true, enabled: !!process.env.YOUGILE_KEY, state: m.ygState() } }; }
       if (a === 'ozon') { const m = await import('./financeOzon'); return { status: 200, json: { ok: true, state: m.ozState() } }; }
       if (a === 'wb') { const m = await import('./financeWb'); return { status: 200, json: { ok: true, state: m.wbState() } }; }
+      if (a === 'cabinet') { const m = await import('./financeCabinet'); return { status: 200, json: { ok: true, state: m.cabinetState() } }; }
       if (a === 'tpl') return { status: 200, json: { ok: true, blocks: tplAll() } };
       // 17.12: «Итоги», «Рост», «Баланс», «Налоги» — отчёт финансиста + кабинеты (finAnalytics.ts)
       if (a === 'report' && c === 'range') { const m = await import('./finAnalytics'); return { status: 200, json: await m.rangeView(String(query?.from ?? ''), String(query?.to ?? '')) }; }

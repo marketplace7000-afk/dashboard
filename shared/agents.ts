@@ -14,7 +14,7 @@
 
 export type Marketplace = 'wb' | 'ozon';
 
-export type AgentTaskType = 'showcase_prices' | 'competitor_watch' | 'funnel_compare' | 'ozon_reviews' | 'cabinet_recon' | 'season_collect' | 'deal_watch';
+export type AgentTaskType = 'showcase_prices' | 'competitor_watch' | 'funnel_compare' | 'ozon_reviews' | 'cabinet_recon' | 'season_collect' | 'deal_watch' | 'payout_dates';
 
 export type AgentTaskStatus = 'queued' | 'claimed' | 'running' | 'done' | 'failed' | 'cancelled';
 
@@ -77,6 +77,7 @@ export const TASK_TYPE_TITLES: Record<AgentTaskType, string> = {
   cabinet_recon: 'Разведка кабинета',
   season_collect: 'Сезонность (Ozon, Вордстат)',
   deal_watch: 'Скидки (поиск)',
+  payout_dates: 'Даты выплат (кабинеты)',
 };
 
 export const SCENARIO_STAGES: Record<AgentTaskType, StageDef[]> = {
@@ -130,6 +131,12 @@ export const SCENARIO_STAGES: Record<AgentTaskType, StageDef[]> = {
     { stage: 'open',    title: 'Витрина / кабинет',     counted: false },
     { stage: 'collect', title: 'Цены и продажи',        counted: true  },
     { stage: 'ingest',  title: 'Отправка в дашборд',    counted: false },
+  ],
+  // «Финансы» (28.12.2026): даты выплат из кабинетов — Ozon «Баланс» (ближайшая выплата), WB «История платежей».
+  // Только чтение: открыть одну страницу и поймать ответ, который запрашивает сама страница.
+  payout_dates: [
+    { stage: 'open',   title: 'Кабинет',             counted: false },
+    { stage: 'ingest', title: 'Отправка в дашборд',  counted: false },
   ],
 };
 

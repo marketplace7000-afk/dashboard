@@ -14,8 +14,9 @@ import { noteSwallowed } from '../utils/log';
 import type { RnpSummary, RnpSummaryProduct } from '../../shared/rnp';
 import {
   MiniArea, MiniBars, OrdersChart, Donut, StripeBar, ProgressBar,
-  fmtRub, fmtShort, fmtDay, type Point, type DayRow,
+  fmtRub, fmtShort, fmtDay, fmtFull, fmtRange, type Point, type DayRow,
 } from '../components/DashCharts';
+import { RevenueTiers } from '../components/RevenueTiers';
 
 type Scope = 'all' | 'wb' | 'ozon';
 type Preset = 'day' | 'week' | 'month' | 'custom';
@@ -41,8 +42,6 @@ const PRICE_HINT: Record<Price, string> = {
 };
 const MP_NAME: Record<Mp, string> = { wb: 'Wildberries', ozon: 'Ozon' };
 const pct1 = (n: number) => n.toLocaleString('ru-RU', { maximumFractionDigits: 1, minimumFractionDigits: 1 }) + ' %';
-const fmtFull = (iso: string) => iso.split('-').reverse().join('.');
-const fmtRange = (from: string, to: string) => from === to ? fmtFull(to) : `${fmtDay(from)} – ${fmtFull(to)}`;
 const addDays = (iso: string, n: number) => new Date(Date.parse(iso + 'T00:00:00Z') + n * 86_400_000).toISOString().slice(0, 10);
 const sumArr = (a: Array<number | null> | undefined, from = 0, to?: number) => (a ?? []).slice(from, to).reduce<number>((s, v) => s + (v ?? 0), 0);
 
@@ -475,6 +474,8 @@ export function Dashboard({ onNav, can = () => true }: { onNav: Nav; can?: (k: s
             : <div className="db-empty">{rnp.loading ? 'Загружаем…' : 'Заметного падения нет.'}</div>}
         </Card>
       </div>
+
+      <RevenueTiers from={from} to={to} tick={tick} />
 
       {excluded.count > 0 && (
         <div className="db-note db-excl" title={excluded.list}>

@@ -167,6 +167,16 @@ export type RnpSummaryProduct = {
   cur: number; prev: number; curRub: number;
 };
 
+/** Товар с заказами за весь период (вместе с сегодняшним днём) — для «Товары по выручке» на главной. */
+export type RnpSoldProduct = {
+  sku: string; article: string; name: string; photo: string;
+  /** Карточка на площадке; null — у товара Ozon нет SKU площадки (ext_id), ссылку не построить. */
+  link: string | null;
+  cnt: number;
+  /** Сумма заказов по цене продавца, до СПП, ₽ с копейками. */
+  rub: number;
+};
+
 /** Выжимка РНП для главной: GET /api/rnp/summary?mp=wb|ozon&from=YYYY-MM-DD&to=YYYY-MM-DD. */
 export type RnpSummary = {
   ok: true; mp: RnpMp; from: string; to: string;
@@ -180,6 +190,8 @@ export type RnpSummary = {
   prevAmount: Array<number | null>; prevAfter: Array<number | null>; prevCnt: Array<number | null>;
   /** Рост и падение заказов по закрытым дням: [from, to] против такого же окна до него. */
   movers: { from: string; to: string; up: RnpSummaryProduct[]; down: RnpSummaryProduct[] };
+  /** Все товары с заказами за [from, to] вместе с сегодняшним днём, по убыванию суммы. */
+  sold: RnpSoldProduct[];
   /** С какой даты в базе есть заказы — раньше выбирать в календаре нечего. */
   firstDate: string | null;
   collectedAt: number | null;

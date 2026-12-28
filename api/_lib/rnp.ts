@@ -36,7 +36,7 @@ import { fetchWithRetry } from './fetchRetry';
 import { listOzonFbsPostings } from './ozonFbsList';
 import { getUiState } from './uiState';
 import { resolveCost, getCosts } from './costs';
-import type { RnpMp, RnpItem, RnpResponse, RnpSummary, RnpSummaryProduct } from '../../shared/rnp';
+import type { RnpMp, RnpItem, RnpResponse, RnpSummary, RnpSummaryProduct, RnpSoldProduct } from '../../shared/rnp';
 
 let DatabaseSync: any = null;
 try {
@@ -1671,7 +1671,7 @@ export function getRnpSummary(mp: RnpMp, fromIn: string, toIn: string): RnpSumma
     ok: true, mp, from, to, dates,
     amount: empty(), after: empty(), cnt: empty(), ads: empty(),
     prevAmount: empty(), prevAfter: empty(), prevCnt: empty(),
-    movers: { from, to: curTo, up: [], down: [] }, firstDate: null, collectedAt: null,
+    movers: { from, to: curTo, up: [], down: [] }, sold: [], firstDate: null, collectedAt: null,
     excluded: { skus: [], amount: 0 },
   };
   const d = getDb();
@@ -1680,7 +1680,7 @@ export function getRnpSummary(mp: RnpMp, fromIn: string, toIn: string): RnpSumma
   const since = [prevDates[0], prevFrom].sort()[0];
   const rows = d.prepare(`SELECT date, sku, metric, value FROM rnp_fact WHERE mp = ? AND date >= ? AND date <= ?
     AND metric IN ('ordered_amount', 'ordered_cnt', 'wbf_order_sum', 'wbf_order_cnt', 'adv_expenses', 'spp_base', 'spp_disc')`).all(mp, since, to) as Array<{ date: string; sku: string; metric: string; value: number }>;
-  const items = new Map((d.prepare('SELECT sku, article, name, photo FROM rnp_item WHERE mp = ?').all(mp) as any[]).map(it => [String(it.sku), it]));
+  const items = new Map((d.prepare('SELECT sku, article, name, photo, ext_id FROM rnp_item WHERE mp = ?').all(mp) as any[]).map(it => [String(it.sku), it]));
 
   // Настоящий товар — себестоимость заведена в «Складе». Решение кэшируем: артикулов сотни, строк — тысячи.
   const costs = getCosts();
@@ -1705,6 +1705,9 @@ export function getRnpSummary(mp: RnpMp, fromIn: string, toIn: string): RnpSumma
   const add = (arr: Array<number | null>, i: number, v: number) => { arr[i] = (arr[i] ?? 0) + v; };
   const sppBase = new Map<string, number>(), sppDisc = new Map<string, number>();
   const cur = new Map<string, { cnt: number; rub: number }>();
+  // Весь период вместе с сегодняшним днём (cur — только закрытые дни, для сравнения).
+  const sold = new Map<string, { cnt: number; rub: number }>();
+  const soldOf = (sku: string) => { let s = sold.get(sku); if (!s) { s = { cnt: 0, rub: 0 }; sold.set(sku, s); } return s; };
   const prev = new Map<string, number>();
   const excluded = new Map<string, number>();
   for (const r0 of rows) {
@@ -1718,11 +1721,11 @@ export function getRnpSummary(mp: RnpMp, fromIn: string, toIn: string): RnpSumma
     }
     const i = idx.get(r.date), p = pidx.get(r.date);
     if (r.metric === 'ordered_amount') {
-      if (i !== undefined) add(res.amount, i, v);
+      if (i !== undefined) { add(res.amount, i, v); soldOf(r.sku).rub += v; }
       if (p !== undefined) add(res.prevAmount, p, v);
       if (r.date >= from && r.date <= curTo) { const c = cur.get(r.sku) ?? { cnt: 0, rub: 0 }; c.rub += v; cur.set(r.sku, c); }
     } else if (r.metric === 'ordered_cnt') {
-      if (i !== undefined) add(res.cnt, i, v);
+      if (i !== undefined) { add(res.cnt, i, v); soldOf(r.sku).cnt += v; }
       if (p !== undefined) add(res.prevCnt, p, v);
       if (r.date >= from && r.date <= curTo) { const c = cur.get(r.sku) ?? { cnt: 0, rub: 0 }; c.cnt += v; cur.set(r.sku, c); }
       if (r.date >= prevFrom && r.date <= prevTo) prev.set(r.sku, (prev.get(r.sku) ?? 0) + v);
@@ -1754,6 +1757,16 @@ export function getRnpSummary(mp: RnpMp, fromIn: string, toIn: string): RnpSumma
       cur: cur.get(sku)?.cnt ?? 0, prev: prev.get(sku) ?? 0, curRub: Math.round(cur.get(sku)?.rub ?? 0),
     };
   };
+  // Воронка WB пишет строки и с нулём заказов — такие товары проданными не считаем.
+  res.sold = [...sold].filter(([, s]) => s.cnt > 0 || s.rub > 0).map(([sku, s]): RnpSoldProduct => {
+    const it = items.get(sku);
+    const id = mp === 'wb' ? sku : String(it?.ext_id || '');
+    return {
+      sku, article: it?.article || sku, name: it?.name || '', photo: it?.photo || '',
+      link: !id ? null : mp === 'wb' ? `https://www.wildberries.ru/catalog/${id}/detail.aspx` : `https://www.ozon.ru/product/${id}/`,
+      cnt: s.cnt, rub: Math.round(s.rub * 100) / 100,
+    };
+  }).sort((a, b) => b.rub - a.rub);
   const all = [...new Set([...cur.keys(), ...prev.keys()])].map(product);
   // Порог в 3 заказа отсекает шум: «1 → 2 заказа» — это +100 %, но не новость.
   res.movers.up = all.filter(p => p.cur > p.prev && p.cur >= 3).sort((a, b) => (b.cur - b.prev) - (a.cur - a.prev)).slice(0, 10);

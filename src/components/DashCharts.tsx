@@ -39,6 +39,8 @@ function useNarrow(max = 640): boolean {
 
 /** «2026-10-21» → «21.10». */
 export const fmtDay = (iso: string) => `${iso.slice(8, 10)}.${iso.slice(5, 7)}`;
+export const fmtFull = (iso: string) => iso.split('-').reverse().join('.');
+export const fmtRange = (from: string, to: string) => from === to ? fmtFull(to) : `${fmtDay(from)} – ${fmtFull(to)}`;
 
 type TipItem = { name?: string | number; value?: number | string; color?: string; dataKey?: string | number; payload?: any };
 

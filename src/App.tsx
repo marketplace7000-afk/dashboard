@@ -133,7 +133,7 @@ export function App() {
   const [me, setMe] = useState<{ name: string; role: Role; sections: string[] } | null>(null);
   const restricted = !!me && me.sections.every(s => s === 'sklad');
   // 13.12: галочка 'timeslots' больше не пункт меню, а вкладки «Остатков» — сама страницей не считается.
-  const allowed = (k: Page) => (k as string) === 'timeslots' ? false : k === 'actions' ? !restricted : k === 'access' || k === 'cards' || k === 'finance' || k === 'purchase' || k === 'deals' ? me?.role === 'owner'
+  const allowed = (k: Page) => (k as string) === 'timeslots' ? false : k === 'actions' ? !restricted : k === 'finance' ? me?.role === 'owner' || !!me?.sections.includes('finance') : k === 'access' || k === 'cards' || k === 'purchase' || k === 'deals' ? me?.role === 'owner'
     : !(SKLAD_ARCHIVED && k === 'sklad') && (!me || me.sections.includes(k));
 
   useEffect(() => {

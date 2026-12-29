@@ -43,16 +43,16 @@ export type AuthUser = {
 };
 
 /** Разделы кабинета (= страницы в src/App.tsx). */
-export const SECTIONS = ['dashboard', 'sklad', 'prices', 'reviews', 'chats', 'rnp', 'plan', 'fbo', 'ads', 'competitors', 'collectors', 'timeslots', 'settings'] as const;
+export const SECTIONS = ['dashboard', 'sklad', 'prices', 'reviews', 'chats', 'rnp', 'plan', 'fbo', 'ads', 'competitors', 'finance', 'collectors', 'timeslots', 'settings'] as const;
 export type Section = typeof SECTIONS[number];
 export const SECTION_LABEL: Record<Section, string> = {
   dashboard: 'Дашборд', sklad: 'Склад', prices: 'Цены', reviews: 'Отзывы и вопросы', chats: 'Чаты с покупателями',
-  rnp: 'РНП', plan: 'План', fbo: 'Остатки', ads: 'Реклама', competitors: 'Конкуренты', collectors: 'Сборщики', timeslots: 'Остатки → поставки и таймслоты', settings: 'Настройки',
+  rnp: 'РНП', plan: 'План', fbo: 'Остатки', ads: 'Реклама', competitors: 'Конкуренты', finance: 'Финансы', collectors: 'Сборщики', timeslots: 'Остатки → поставки и таймслоты', settings: 'Настройки',
 };
 export const ROLE_SECTIONS: Record<Role, Section[]> = {
   owner: [...SECTIONS],
-  // «Таймслоты» (05.12.2026) — не по роли: владелец открывает галочкой отдельным сотрудникам.
-  manager: SECTIONS.filter(s => s !== 'settings' && s !== 'timeslots'),
+  // «Таймслоты» (05.12.2026) и «Финансы» (29.12.2026) — не по роли: владелец открывает галочкой отдельным сотрудникам.
+  manager: SECTIONS.filter(s => s !== 'settings' && s !== 'timeslots' && s !== 'finance'),
   buyer: ['sklad'],
   warehouse: ['sklad'],
 };

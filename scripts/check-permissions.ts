@@ -44,8 +44,10 @@ check('закупщик не читает', ok(user('buyer', ['sklad']), 'cards'
 // «Финансы» — только владелец (19.11.2026)
 check('финансы: владелец читает', ok(owner, 'finance', ['summary'], 'GET'), true);
 check('финансы: владелец пишет', ok(owner, 'finance', ['op'], 'POST'), true);
-check('финансы: менеджер со всеми галочками не читает', ok(allSections, 'finance', ['month'], 'GET'), false);
-check('финансы: менеджер со всеми галочками не пишет', ok(allSections, 'finance', ['op'], 'POST'), false);
+check('финансы: менеджер с галочкой «Финансы» читает', ok(allSections, 'finance', ['month'], 'GET'), true);
+check('финансы: менеджер с галочкой «Финансы» пишет', ok(allSections, 'finance', ['op'], 'POST'), true);
+check('финансы: менеджер без галочки не читает', ok(user('manager', ['rnp', 'prices']), 'finance', ['month'], 'GET'), false);
+check('финансы: менеджер без галочки не пишет', ok(user('manager', ['rnp', 'prices']), 'finance', ['op'], 'POST'), false);
 check('финансы: склад не читает', ok(user('warehouse', ['sklad']), 'finance', ['investors'], 'GET'), false);
 check('закупки: владелец читает', ok(owner, 'purchase', [], 'GET'), true);
 check('закупки: менеджер со всеми галочками не читает', ok(allSections, 'purchase', [], 'GET'), false);

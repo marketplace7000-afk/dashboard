@@ -35,7 +35,7 @@ const err = (e: unknown) => errText(e).replace(/^сервер ответил \d+
 const fmt = (ts: number | null) => (ts ? new Date(ts).toLocaleString('ru-RU', { day: '2-digit', month: '2-digit', year: '2-digit', hour: '2-digit', minute: '2-digit' }) : '—');
 const ROLE_HINT: Record<Role, string> = {
   owner: 'Всё, включая «Доступы» и «Настройки».',
-  manager: 'Весь кабинет, кроме «Настроек» и «Доступов». Разделы можно сузить галочками.',
+  manager: 'Весь кабинет, кроме «Настроек» и «Доступов». «Финансы» и «Таймслоты» — только если поставить галочку. Разделы можно сузить галочками.',
   buyer: 'Только раздел «Склад»: товары и закупки.',
   warehouse: 'Только раздел «Склад» и только свои склады, без цен.',
 };

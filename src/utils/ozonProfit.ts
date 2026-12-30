@@ -32,7 +32,7 @@ export type OzonCalcResult = {
 };
 
 export const OZON_DEFAULTS = {
-  usn: 1, nds: 5, acquiring: 15, drr: 7, spp: 30, commission: 41, logistic: 156, storage: 5,
+  usn: 6, nds: 5, acquiring: 15, drr: 7, spp: 30, commission: 41, logistic: 156, storage: 5,
   returnBase: 85, returnRate: 5,
 };
 
@@ -51,8 +51,10 @@ export function calcOzonProfit(i: OzonCalcInput): OzonCalcResult | null {
   const pct = i.commission / 100;
   const commission = Math.max(i.price * pct * 0.01, buyerPrice - i.price * (1 - pct));
   const acquiring = i.acquiring;                            // эквайринг (₽ из API)
-  const usn = buyerPrice * (i.usn / 100);                   // УСН сверху от цены покупателя
-  const nds = (buyerPrice - usn) * (i.nds / (100 + i.nds)); // НДС выделяется изнутри
+  // Налоги (30.12.2026: УСН 6 % + НДС 5 %, было 1 % + 5 %) — как в «Финансы → Налоги» и у финансиста:
+  // НДС сидит внутри цены (база × ндс/(100+ндс)), УСН — с выручки без НДС.
+  const nds = buyerPrice * (i.nds / (100 + i.nds));        // НДС изнутри цены покупателя
+  const usn = (buyerPrice - nds) * (i.usn / 100);           // УСН с выручки без НДС
   const ads = i.price * (i.drr / 100);                      // реклама (ДРР)
   const returnCost = i.returnCostPerSale != null && Number.isFinite(i.returnCostPerSale) ? i.returnCostPerSale : i.returnBase * (i.returnRate / 100);   // обратная логистика (возвраты)
   const totalCosts = i.cost + commission + acquiring + i.logistic + i.storage + returnCost + usn + nds + ads;

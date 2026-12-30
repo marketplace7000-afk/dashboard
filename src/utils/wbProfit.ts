@@ -30,7 +30,7 @@ export type WbCalcResult = {
 };
 
 export const WB_DEFAULTS = {
-  usn: 1, nds: 5, acquiring: 2.5, drr: 7, buyout: 90,
+  usn: 6, nds: 5, acquiring: 2.5, drr: 7, buyout: 90,
   spp: 30, commission: 25, logistic: 90, storage: 5, returnBase: 46,
 };
 
@@ -41,8 +41,10 @@ export function calcWbProfit(i: WbCalcInput): WbCalcResult | null {
   const acquiring = i.retail * (i.acquiring / 100);        // эквайринг
   const buyoutR = Math.max(1, i.buyout) / 100;
   const returnCost = i.returnCostPerSale != null && Number.isFinite(i.returnCostPerSale) ? i.returnCostPerSale : i.returnBase * (1 - buyoutR) / buyoutR; // возврат невыкупа на 1 выкупленный
-  const usn = sppPrice * (i.usn / 100);                    // УСН от цены с СПП
-  const nds = (sppPrice - usn) * (i.nds / 100);            // НДС
+  // Налоги (30.12.2026: УСН 6 % + НДС 5 %, было 1 % + 5 %) — как в «Финансы → Налоги» и у финансиста:
+  // НДС сидит внутри цены (база × ндс/(100+ндс)), УСН — с выручки без НДС.
+  const nds = sppPrice * (i.nds / (100 + i.nds));          // НДС изнутри цены с СПП
+  const usn = (sppPrice - nds) * (i.usn / 100);            // УСН с выручки без НДС
   const ads = i.retail * (i.drr / 100);                    // реклама (ДРР)
   const totalCosts = i.cost + commission + acquiring + i.logistic + i.storage + returnCost + usn + nds + ads;
   const profit = i.retail - totalCosts;

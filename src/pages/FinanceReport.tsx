@@ -14,6 +14,7 @@ import { apiGet, apiPost, errText } from '../api/http';
 import type { MonthVals, RepMetric, BsPoint } from '../../shared/finReport';
 import type { Assumptions, FinEvent, HealthSignal, MonthPL, PlanInputs, PlanRow, Scenario } from '../../shared/finPlan';
 import type { Crossing, TaxMonth, TaxRegime, TaxSettings, VatStep } from '../../shared/finTax';
+import { STATUS_LABEL, type Forecast, type ForecastParams } from '../../shared/finForecast';
 
 // ─── общее ──────────────────────────────────────────────────────────────────
 const C = { wb: '#cb11ab', ozon: '#005bff', total: '#121820', own: '#0f766e', credits: '#c2410c', investors: '#ea580c', suppliers: '#f59e0b', taxes: '#a16207', other: '#9ca3af' };
@@ -53,6 +54,8 @@ type PlanResp = {
   assumptions: Assumptions; defaults: Assumptions; inputs: PlanInputs; rows: Record<Scenario, PlanRow[]>;
   need: { ym: string; amount: number } | null; needLow: { ym: string; amount: number } | null; events: FinEvent[];
   health: HealthSignal[]; planOf: Record<string, { ym: string; rev: number; mp: number; ebitda: number; np: number; equity: number; snapAt: string }>;
+  /** Прогноз по категориям (31.12.2026); null — не посчитался, тогда в плане старый общий тренд. */
+  forecast: (Forecast & { failed: string[]; defaults: ForecastParams }) | null;
 };
 type TaxResp = {
   ok: boolean; error?: string; today: string; year: number; settings: TaxSettings; ratio: number; source: Array<'fin' | 'api' | null>;
@@ -300,7 +303,7 @@ export function GrowthTab() {
   const planVal = (row: { rev: number; mp: number; ebitda: number; np: number; equity: number } | undefined, met: OneMetric): number | null => {
     if (!row) return null;
     if (met === 'mpPct') return row.rev ? row.mp / row.rev : null;
-    if (met === 'orders') return null;
+    if (met === 'orders') return (row as PlanRow).orders ?? null;
     return (row as any)[met] ?? null;
   };
   const data: any[] = p.hist.map(h => {
@@ -324,7 +327,7 @@ export function GrowthTab() {
   // прогноз продолжает линию от последнего закрытого месяца — без разрыва
   const lastHist = data.slice(0, p.hist.length).reverse().find(d => !d.partial);
   if (lastHist) {
-    if (isAll) { for (const sr of ALL_SERIES) if (sr.k !== 'orders') lastHist[`fc_${sr.k}`] = lastHist[sr.k]; }
+    if (isAll) { for (const sr of ALL_SERIES) lastHist[`fc_${sr.k}`] = lastHist[sr.k]; }
     // за неполным месяцем линия прогноза не тянется от прошлого — иначе она «перепрыгивает» его
     else if (!split && lastHist.fact !== null && lastHist === data[p.hist.length - 1]) lastHist.fc = lastHist.fact;
   }
@@ -367,7 +370,7 @@ export function GrowthTab() {
               {isAll ? ALL_SERIES.map(sr => (
                 <Fragment key={sr.k}>
                   <Line dataKey={sr.k} stroke={sr.c} strokeWidth={4} dot={{ r: 5, fill: sr.c }} connectNulls />
-                  {sr.k !== 'orders' && <Line dataKey={`fc_${sr.k}`} stroke={sr.c} strokeWidth={3} strokeDasharray="8 6" dot={false} connectNulls />}
+                  <Line dataKey={`fc_${sr.k}`} stroke={sr.c} strokeWidth={3} strokeDasharray="8 6" dot={false} connectNulls />
                 </Fragment>
               )) : <>
                 <Area dataKey="band" stroke="none" fill={C.total} fillOpacity={0.12} isAnimationActive={false} />
@@ -384,9 +387,10 @@ export function GrowthTab() {
         </div>
         {isAll && <div className="fin-legend big">{ALL_SERIES.map(sr => <span key={sr.k}><i style={{ background: sr.c }} />{G_LABEL[sr.k].replace(', ₽', '')}</span>)}<span className="muted">сплошная — факт, пунктир — прогноз</span></div>}
         <div className="muted fin-note">{isAll
-          ? 'Все показатели на одной шкале в млн ₽. Заказы — все оформленные заказы, выручка — после возвратов, маржа и прибыль — из отчёта финансиста, свои деньги — собственный капитал по балансу на начало следующего месяца. Для заказов прогноза нет; текущий неполный месяц здесь не показан.'
-          : `Столбцы — факт финансиста, штриховка — месяц ещё не закрыт. Серый пунктир — план, каким он был в начале месяца; чёрный пунктир с полосой — прогноз на ${horizon} мес. вперёд (модель считает до 18 месяцев).${metric === 'orders' ? ' Для заказов прогноз не считается.' : ''}`}</div>
+          ? 'Все показатели на одной шкале в млн ₽. Заказы — все оформленные заказы, выручка — после возвратов, маржа и прибыль — из отчёта финансиста, свои деньги — собственный капитал по балансу на начало следующего месяца. Текущий неполный месяц здесь не показан.'
+          : `Столбцы — факт финансиста, штриховка — месяц ещё не закрыт. Серый пунктир — план, каким он был в начале месяца; чёрный пунктир с полосой — прогноз на ${horizon} мес. вперёд (модель считает до 18 месяцев). Прогноз сложен из прогнозов категорий — таблица ниже.`}</div>
       </div>
+      <CatCard f={p.forecast} />
       <div className="card">
         <h2>Диагностика роста</h2>
         {p.health.length === 0 ? <div className="muted">Для диагностики нужно хотя бы 3 закрытых месяца.</div> : (
@@ -398,6 +402,82 @@ export function GrowthTab() {
     </div>
   );
 }
+// ─── Прогноз по категориям (31.12.2026) ─────────────────────────────────────
+const MON_SHORT = ['янв', 'фев', 'мар', 'апр', 'май', 'июн', 'июл', 'авг', 'сен', 'окт', 'ноя', 'дек'];
+const ymShort = (ym: string) => `${MON_SHORT[Number(ym.slice(5, 7)) - 1]} ${ym.slice(2, 4)}`;
+const signedPct = (v: number | null, d = 0) => (v === null || !Number.isFinite(v) ? '—' : `${v >= 0 ? '+' : '−'}${Math.abs(v * 100).toLocaleString('ru-RU', { maximumFractionDigits: d, minimumFractionDigits: d })} %`);
+const STATUS_CLS: Record<string, string> = { new: 'new', grow: 'good', flat: '', fall: 'bad', fade: 'bad' };
+
+function CatCard({ f }: { f: PlanResp['forecast'] }) {
+  const [all, setAll] = useState(false);
+  if (!f) return <div className="card"><h2>Из чего прогноз</h2><div className="fin-alert">Прогноз по категориям не посчитался — в плане пока общий рост по истории. Причина — в журнале сайта.</div></div>;
+  const year = f.months.find(m => m.ym.endsWith('-01'))?.ym.slice(0, 4) ?? '';
+  const yr = f.months.filter(m => m.ym.startsWith(year));
+  const tot = (k: 'orders' | 'rev', s: 'low' | 'base' | 'high') => yr.reduce((x, m) => x + m[k][s], 0);
+  const capTot = yr.reduce((x, m) => x + m.capOrders, 0);
+  const news = f.cats.filter(c => c.status === 'new' && c.share >= 0.01);
+  const list = all ? f.cats : f.cats.filter(c => c.share >= 0.005).slice(0, 12);
+  const hidden = f.cats.length - list.length;
+  const wk = (c: typeof f.cats[number]) => (c.weeks && c.weeks.prev4 > 0 ? c.weeks.last4 / c.weeks.prev4 - 1 : null);
+  return (
+    <div className="card">
+      <h2>Из чего прогноз: наши категории</h2>
+      <div className="fin-kpis">
+        <div className="fin-kpi"><span className="l">Заказы за {year} год</span><b>{mln(tot('orders', 'base'), 0)}</b><span className="n">коридор {mln(tot('orders', 'low'), 0)} – {mln(tot('orders', 'high'), 0)}</span></div>
+        <div className="fin-kpi"><span className="l">Выручка за {year} год</span><b>{mln(tot('rev', 'base'), 0)}</b><span className="n">коридор {mln(tot('rev', 'low'), 0)} – {mln(tot('rev', 'high'), 0)}</span></div>
+        <div className="fin-kpi"><span className="l">Из них от новых денег</span><b>{capTot > 0 ? mln(capTot, 0) : 'нет'}</b><span className="n">заказы на товар, купленный на займы и вклады</span></div>
+      </div>
+      {f.failed.length > 0 && <div className="fin-alert">Не всё прочитано, прогноз неполный: {f.failed.join('; ')}</div>}
+      {news.length > 0 && (
+        <div className="fin-fc-focus">
+          <b>В фокусе — новые категории</b>
+          {news.map(c => { const w = wk(c); return (
+            <div key={c.cat}><span>{c.cat}</span><span className="muted">продаём {c.ageMonths} мес. · {mln(c.avg3)} в месяц · 4 недели к 4 прошлым <b className={w === null ? '' : w >= 0 ? 'good' : 'bad'}>{signedPct(w)}</b>{c.stock && c.stock.daysTotal !== null ? (c.stock.daysTotal > 0 ? ` · товара на ${c.stock.daysTotal} дн.` : ' · товар кончился') : ''}</span></div>
+          ); })}
+          <span className="muted">Рост запуска вперёд не тянем: берём нынешний темп последних 4 недель и половину недельной динамики. Прогноз меняется каждый день вместе с заказами.</span>
+        </div>
+      )}
+      <div className="fin-scroll fin-white">
+        <table className="fin-table fin-fc-table">
+          <thead><tr>
+            <th>Категория</th><th className="r">Доля заказов</th><th className="r">Заказы в месяц</th><th className="r" title="Заказы за последние 4 недели к 4 неделям до них">Темп 4 недель</th>
+            <th className="r">Рост в месяц</th><th className="r">Товара хватит</th><th className="r">Прогноз 12 мес.</th><th className="r">Прошлые 12 мес.</th>
+          </tr></thead>
+          <tbody>{list.map(c => { const w = wk(c); return (
+            <tr key={c.cat}>
+              <td><div className="fin-fc-cat"><span>{c.cat}</span><i className={`fin-fc-st ${STATUS_CLS[c.status]}`}>{STATUS_LABEL[c.status]}</i></div>
+                <span className="muted fin-fc-sub">{c.seasonBy === 'market' ? 'сезон — по спросу рынка' : 'сезон рынка неизвестен'}{c.cappedMonths.length ? ` · ${c.cappedMonths.map(ymShort).join(', ')}: не больше, чем есть на складах` : ''}</span></td>
+              <td className="r">{pct(c.share)}</td>
+              <td className="r">{mln(c.avg3)}</td>
+              <td className={`r ${w === null ? '' : w >= 0 ? 'good' : 'bad'}`}>{signedPct(w)}</td>
+              <td className={`r ${c.g > 0.005 ? 'good' : c.g < -0.005 ? 'bad' : ''}`}>{signedPct(c.g, 1)}</td>
+              <td className="r">{c.stock && c.stock.daysTotal !== null ? `${c.stock.daysTotal} дн.` : '—'}{c.stock && c.stock.daysOnHand !== null && c.stock.daysTotal !== c.stock.daysOnHand ? <span className="muted fin-fc-sub">на складах {c.stock.daysOnHand}</span> : null}</td>
+              <td className="r"><b>{mln(c.next12)}</b></td>
+              <td className="r muted">{mln(c.past12)}</td>
+            </tr>
+          ); })}</tbody>
+        </table>
+      </div>
+      {(hidden > 0 || all) && <button className="btn btn-sm" onClick={() => setAll(!all)}>{all ? 'Только крупные' : `Показать все категории (ещё ${hidden})`}</button>}
+      {f.capital.length > 0 && (
+        <div className="fin-fc-cap">
+          <b>Новые деньги в прогнозе</b>
+          {f.capital.map((c, i) => (
+            <div key={i}><span>{ymShort(c.ym)} · {c.kind === 'credit' ? 'займ' : 'вклад'} {mln(c.amount, 2)}</span><span className="muted">{c.label}</span><span>в товар {mln(c.toStock)} → заказы +{mln(c.orders)} в {ymShort(c.fromYm)}{c.toYm !== c.fromYm ? ` – ${ymShort(c.toYm)}` : ''}</span></div>
+          ))}
+          <span className="muted">Деньги за последние {f.params.leadMonths + 1} мес. и будущие из «Календаря» и допущений: {Math.round(f.params.capitalUse * 100)} % идёт в товар, товар стоит {Math.round(f.params.costShare * 100)} % от цены заказа, продажи — через {f.params.leadMonths} мес. после денег, за {f.params.turnMonths} мес.</span>
+        </div>
+      )}
+      <div className="muted fin-note">
+        Каждая категория (WB и Ozon вместе) считается отдельно: уровень — по последним месяцам и 4 неделям заказов, рост — наклон за полгода
+        (у новой категории — недельная динамика), сезон — по спросу рынка за два года, а не по нашему одному году роста. Рост затухает со временем,
+        в ближайший месяц продаём не больше, чем лежит на складах и едет. Заказы в выручку — по доле выкупа категории на каждой площадке.
+        Коридор: рост каждой категории ±1,5 п.п. в месяц.
+      </div>
+    </div>
+  );
+}
+
 const nextYm = (ym: string) => { const [y, m] = ym.split('-').map(Number); return m === 12 ? `${y + 1}-01` : `${y}-${String(m + 1).padStart(2, '0')}`; };
 
 // ═══ Баланс ═════════════════════════════════════════════════════════════════
@@ -513,28 +593,36 @@ export function BalanceTab() {
 
 function Assume({ data, edit, onSaved }: { data: PlanResp; edit: boolean; onSaved: () => void }) {
   const a = data.assumptions, d = data.defaults;
+  const fp = data.forecast?.params, fd = data.forecast?.defaults;
   const [f, setF] = useState(() => ({
-    g: String(+(a.g * 100).toFixed(2)), mpPct: String(+(a.mpPct * 100).toFixed(1)), opex: String(Math.round(a.opex)), divPct: String(Math.round(a.divPct * 100)),
-    minCash: String(Math.round(a.minCash)), stockMonths: String(a.stockMonths), seasonStrength: String(Math.round(a.seasonStrength * 100)),
+    fcGAdj: String(+((fp?.gAdj ?? 0) * 100).toFixed(2)), fcSeason: String(Math.round((fp?.seasonStrength ?? 1) * 100)), fcCapitalUse: String(Math.round((fp?.capitalUse ?? 0.7) * 100)),
+    fcLead: String(fp?.leadMonths ?? 2), fcTurn: String(fp?.turnMonths ?? 3), fcCost: String(Math.round((fp?.costShare ?? 0.5) * 100)),
+    mpPct: String(+(a.mpPct * 100).toFixed(1)), opex: String(Math.round(a.opex)), divPct: String(Math.round(a.divPct * 100)),
+    minCash: String(Math.round(a.minCash)), stockMonths: String(a.stockMonths),
   }));
   const [events, setEvents] = useState<FinEvent[]>(() => (data.inputs.events ?? []));
   const [msg, setMsg] = useState(''); const [busy, setBusy] = useState(false);
   const items: Array<[keyof typeof f, string, string]> = [
-    ['g', 'Рост продаж в месяц, %', `по данным ${(d.g * 100).toFixed(1)} % (≈ +${Math.round(((1 + d.g) ** 12 - 1) * 100)} % в год)`],
+    ['fcGAdj', 'Поправка к росту категорий, п.п. в месяц', 'рост каждой категории считается по её данным; плюс — смелее, минус — осторожнее'],
+    ['fcSeason', 'Учитывать сезон рынка, %', 'сезон — по спросу за два года (Вордстат и кабинеты)'],
+    ['fcCapitalUse', 'Новые деньги в товар, %', 'какая часть займа или вклада идёт на закупку'],
+    ['fcLead', 'Деньги → продажи, месяцев', `по трекеру закупок ${fd?.leadMonths ?? 2} мес.`],
+    ['fcTurn', 'Партия распродаётся, месяцев', 'за сколько месяцев уходит товар, купленный на новые деньги'],
+    ['fcCost', 'Товар в цене заказа, %', `по «Закупкам» ${Math.round((fd?.costShare ?? 0.5) * 100)} %`],
     ['mpPct', 'Маржа, % выручки', `за 6 месяцев ${(d.mpPct * 100).toFixed(1)} %`],
     ['opex', 'Постоянные расходы в месяц, ₽', `за 3 месяца ${rub(d.opex)}, растут на 2 % в месяц`],
     ['divPct', 'Дивиденды, % чистой прибыли', 'сейчас 40 % (по 20 % каждому)'],
     ['minCash', 'Минимум денег на счетах, ₽', 'ниже — «нужно привлечь»'],
     ['stockMonths', 'Запас товара, месяцев продаж', `сейчас ${d.stockMonths}`],
-    ['seasonStrength', 'Учитывать сезонность, %', 'история всего год — берём половину'],
   ];
-  const show = (k: keyof typeof f) => k === 'opex' || k === 'minCash' ? rub(Number(f[k])) : k === 'stockMonths' ? f[k].replace('.', ',') : `${f[k].replace('.', ',')} %`;
+  const show = (k: keyof typeof f) => k === 'opex' || k === 'minCash' ? rub(Number(f[k])) : k === 'stockMonths' || k === 'fcLead' || k === 'fcTurn' ? f[k].replace('.', ',') : k === 'fcGAdj' ? `${Number(f[k]) > 0 ? '+' : ''}${f[k].replace('.', ',')} п.п.` : `${f[k].replace('.', ',')} %`;
   const save = async () => {
     setBusy(true); setMsg('');
     try {
       const inputs: PlanInputs = {
-        g: Number(f.g) / 100, mpPct: Number(f.mpPct) / 100, opex: Number(f.opex), divPct: Number(f.divPct) / 100, minCash: Number(f.minCash),
-        stockMonths: Number(f.stockMonths), seasonStrength: Number(f.seasonStrength) / 100, events,
+        mpPct: Number(f.mpPct) / 100, opex: Number(f.opex), divPct: Number(f.divPct) / 100, minCash: Number(f.minCash), stockMonths: Number(f.stockMonths),
+        fcGAdj: Number(f.fcGAdj) / 100, fcSeason: Number(f.fcSeason) / 100, fcCapitalUse: Number(f.fcCapitalUse) / 100,
+        fcLead: Number(f.fcLead), fcTurn: Number(f.fcTurn), fcCost: Number(f.fcCost) / 100, events,
       };
       await apiPost('/api/finance/plan/inputs', { inputs }); onSaved();
     } catch (e) { setMsg(errText(e)); } finally { setBusy(false); }

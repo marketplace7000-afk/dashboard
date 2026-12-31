@@ -873,3 +873,23 @@
 .fin-itogi-bar .fin-seg button { padding: 9px 12px; }
 .fin-itogi-bar .fin-range { font-size: var(--sa-small); }
 .fin-itogi-bar .fin-range .input { font-size: 18px; padding: 4px 4px; }
+
+/* «Рост» → прогноз по категориям (31.12.2026) */
+.fin-fc-table td, .fin-fc-table th { min-width: 0; }
+.fin-table.fin-fc-table th { white-space: normal; vertical-align: bottom; }
+.fin-table.fin-fc-table th.r { text-align: right; }
+.fin-table.fin-fc-table td:first-child { white-space: normal; min-width: 200px; width: 30%; }
+.fin-fc-table td { padding: 10px 8px; }
+.fin-fc-cat { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; font-weight: 500; }
+.fin-fc-sub { display: block; font-size: var(--sa-small); white-space: normal; }
+.fin-fc-st { font-style: normal; font-size: var(--sa-small); padding: 1px 9px; border-radius: 999px; background: var(--bg-3); color: var(--muted); white-space: nowrap; }
+.fin-fc-st.new { background: #e8f0ff; color: #0047c7; font-weight: 600; }
+.fin-fc-st.good { background: #e6f6ec; color: #15803d; }
+.fin-fc-st.bad { background: #fdecec; color: #b91c1c; }
+.fin-fc-table td.good { color: #15803d; }
+.fin-fc-table td.bad { color: #b91c1c; }
+.fin-fc-focus, .fin-fc-cap { display: flex; flex-direction: column; gap: 6px; padding: 12px 14px; border-radius: 12px; background: #f4f7fc; margin: 4px 0 12px; }
+.fin-fc-cap { background: #f6f6f2; margin-top: 12px; }
+.fin-fc-focus > div, .fin-fc-cap > div { display: flex; flex-wrap: wrap; gap: 2px 12px; align-items: baseline; min-width: 0; overflow-wrap: anywhere; }
+.fin-fc-focus > div > span:first-child, .fin-fc-cap > div > span:first-child { font-weight: 500; }
+.fin-fc-focus b.good { color: #15803d; } .fin-fc-focus b.bad { color: #b91c1c; }

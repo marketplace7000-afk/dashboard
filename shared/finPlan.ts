@@ -47,6 +47,9 @@ export const SCENARIO_LABEL: Record<Scenario, string> = { low: 'Осторожн
 export type PlanInputs = Partial<Pick<Assumptions, 'g' | 'mpPct' | 'opex' | 'opexG' | 'divPct' | 'stockMonths' | 'recvLag' | 'minCash' | 'seasonStrength' | 'seasonOverride'>> & {
   events?: FinEvent[];
   gLow?: number; gHigh?: number;
+  /** Прогноз по категориям (31.12.2026, shared/finForecast.ts): поправка к росту категорий, сила сезона рынка,
+   *  доля новых денег в товар, срок закупки и оборота партии (месяцев), себестоимость в заказах. */
+  fcGAdj?: number; fcSeason?: number; fcCapitalUse?: number; fcLead?: number; fcTurn?: number; fcCost?: number;
 };
 
 export function seasonRaw(hist: MonthPL[]): number[] {
@@ -100,6 +103,8 @@ export const scenario = (a: Assumptions, s: Scenario, inp?: PlanInputs): Assumpt
 
 export type PlanRow = {
   ym: Ym; rev: number; mp: number; ebitda: number; np: number; div: number;
+  /** Заказы ₽ (прогноз по категориям); нет прогноза — нет и заказов. */
+  orders?: number;
   equity: number; credits: number; investors: number; otherLiab: number;
   stock: number; recv: number; otherAssets: number; cash: number; assets: number;
   /** сколько не хватает до минимального остатка (0 — хватает) */
@@ -122,7 +127,9 @@ export function revForecast(hist: MonthPL[], a: Assumptions, fromYm: Ym, ym: Ym)
  * flows: платежи по кредитам и возвраты вкладов из календаря по месяцам (положительные числа).
  */
 export function buildPlan(start: BalStart, hist: MonthPL[], a: Assumptions, events: FinEvent[],
-  flows: Map<Ym, { creditPay: number; investorPay: number }>, months = 18): PlanRow[] {
+  flows: Map<Ym, { creditPay: number; investorPay: number }>, months = 18,
+  /** Выручка по месяцам из прогноза по категориям (rev) и она же без сезона (level) — вместо общего тренда. */
+  revOf?: Map<Ym, { rev: number; level: number }>): PlanRow[] {
   const S = seasonIndex(a);
   const full = hist.filter(m => !m.partial && m.rev > 0).slice(-6);
   const trend0 = mean(full.map(m => m.rev / (S[monthOf(m.ym) - 1] || 1)));
@@ -132,8 +139,9 @@ export function buildPlan(start: BalStart, hist: MonthPL[], a: Assumptions, even
   const rows: PlanRow[] = [];
   for (let t = 1; t <= months; t++) {
     const ym = ymAdd(startYm, t);
-    const trend = trend0 * (1 + a.g) ** t;
-    const rev = trend * S[monthOf(ym) - 1];
+    const fc = revOf?.get(ym);
+    const trend = fc ? fc.level : trend0 * (1 + a.g) ** t;
+    const rev = fc ? fc.rev : trend * S[monthOf(ym) - 1];
     const mp = rev * a.mpPct;
     const ebitda = mp - a.opex * (1 + a.opexG) ** t;
     const np = ebitda * a.npRatio;

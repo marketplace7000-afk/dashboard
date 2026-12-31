@@ -859,6 +859,18 @@ export function planForPurchase(month: string): Map<string, { status: string; qt
 }
 
 /**
+ * Для прогноза «Финансов» (31.12.2026): заказы ₽ и выручка по артикулу, площадке и месяцу — из отчёта финансиста
+ * (листы ABC_Ozon и АБС_WB_артикулы, уже в plan_fin). Здесь только чтение; копию прошлых лет хранит finForecast.ts,
+ * потому что plan_fin держит только год отчёта.
+ */
+export function finArticleMonths(): { rows: { mp: PlanMp; month: string; article: string; rub: number; rev: number }[]; error: string } {
+  ensureFinance();
+  const rows = (getDb().prepare('SELECT mp, month, article, rub, revenue FROM plan_fin').all() as any[])
+    .map(r => ({ mp: r.mp as PlanMp, month: String(r.month), article: String(r.article).toUpperCase(), rub: Number(r.rub) || 0, rev: Number(r.revenue) || 0 }));
+  return { rows, error: metaGet('fin:error') || '' };
+}
+
+/**
  * Для очереди «Закупок» (17.12.2026): маржинальная прибыль ₽ и заказы по артикулу и площадке за последние
  * `months` полных месяцев — из отчёта финансиста (листы ABC_Ozon и АБС_WB_артикулы, уже в plan_fin).
  * Одна цифра — один источник: маржу здесь не пересчитываем.

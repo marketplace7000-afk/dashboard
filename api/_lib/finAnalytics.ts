@@ -15,6 +15,8 @@ import {
   type Assumptions, type BalStart, type FinEvent, type MonthPL, type PlanInputs, type PlanRow, type Scenario,
 } from '../../shared/finPlan';
 import { cleanTaxSettings, taxYear, type TaxSettings } from '../../shared/finTax';
+import { forecast as catForecastCalc, DEFAULT_PARAMS, type Forecast, type ForecastParams } from '../../shared/finForecast';
+import { capitalEvents, forecastInputs } from './finForecast';
 
 type ApiMp = { ordersCnt: number | null; ordersRub: number | null; rev: number | null; revBuyer: number | null; ordersTo: string | null; revTo: string | null };
 export type ApiMonth = { wb: ApiMp; ozon: ApiMp };
@@ -179,6 +181,7 @@ export function savePlanInputs(b: PlanInputs, who: string): PlanInputs {
     g: num(b.g, -0.2, 0.3), gLow: num(b.gLow, -0.2, 0.3), gHigh: num(b.gHigh, -0.2, 0.5), mpPct: num(b.mpPct, 0, 0.9),
     opex: num(b.opex, 0, 1e9), opexG: num(b.opexG, -0.2, 0.3), divPct: num(b.divPct, 0, 1), stockMonths: num(b.stockMonths, 0, 12),
     recvLag: num(b.recvLag, 0, 3), minCash: num(b.minCash, 0, 1e9), seasonStrength: num(b.seasonStrength, 0, 1),
+    fcGAdj: num(b.fcGAdj, -0.1, 0.1), fcSeason: num(b.fcSeason, 0, 1), fcCapitalUse: num(b.fcCapitalUse, 0, 1), fcLead: num(b.fcLead, 0, 6), fcTurn: num(b.fcTurn, 1, 12), fcCost: num(b.fcCost, 0.1, 0.95),
     seasonOverride: Object.fromEntries(Object.entries(b.seasonOverride ?? {}).map(([k, v]) => [Number(k), num(v, 0.1, 5)] as const).filter(([k, v]) => k >= 1 && k <= 12 && v !== undefined)) as Record<number, number>,
     events: (Array.isArray(b.events) ? b.events : []).filter(e => /^\d{4}-\d{2}-\d{2}$/.test(String(e?.date)) && Number.isFinite(Number(e?.amount)) && (e.kind === 'credit' || e.kind === 'investor'))
       .slice(0, 100).map(e => ({ date: e.date, kind: e.kind, amount: Math.round(Number(e.amount)), label: String(e.label ?? '').slice(0, 120), source: 'manual' as const })),
@@ -187,6 +190,41 @@ export function savePlanInputs(b: PlanInputs, who: string): PlanInputs {
   setJson('plan_inputs', clean);
   finDb().prepare('INSERT INTO fin_log (ts, who, action, detail) VALUES (?, ?, ?, ?)').run(new Date().toISOString(), who, 'plan.inputs', JSON.stringify(clean));
   return clean;
+}
+
+// ─── Прогноз по категориям (31.12.2026) ──────────────────────────────────────
+
+export type CatForecastView = Forecast & { failed: string[]; defaults: ForecastParams };
+let fcCache: { key: string; at: number; data: CatForecastView } | null = null;
+
+/** Прогноз заказов и выручки по категориям: один на «Рост», «Баланс» и «Налоги». Кэш 10 минут. */
+async function categoryForecast(rep: FinReport, hist: MonthPL[], today: string, inp: PlanInputs, extra: FinEvent[]): Promise<CatForecastView | null> {
+  const key = JSON.stringify([rep.readAt, today, inp, extra.map(e => [e.date, e.amount])]);
+  if (fcCache && fcCache.key === key && Date.now() - fcCache.at < 10 * 60_000) return fcCache.data;
+  try {
+    const fi = await forecastInputs(today);
+    const closed = hist.filter(h => !h.partial);
+    const lastYm = closed.at(-1)?.ym;
+    if (!lastYm || !fi.hist.length) return null;
+    const cur = hist.find(h => h.partial);
+    const days = cur ? lastDay(Number(cur.ym.slice(0, 4)), Number(cur.ym.slice(5, 7))) : 0;
+    const partial = cur && cur.coveredDays && cur.coveredDays >= 10 ? { ym: cur.ym, factor: days / cur.coveredDays } : null;
+    const leadDef = fi.leadDays ? Math.min(4, Math.max(1, Math.ceil(fi.leadDays / 30))) : DEFAULT_PARAMS.leadMonths;
+    const defs: ForecastParams = { ...DEFAULT_PARAMS, leadMonths: leadDef, capMonths: fi.leadDays ? Math.max(1, Math.floor(fi.leadDays / 30)) : 1, costShare: fi.costShare ? Math.min(0.9, Math.max(0.2, fi.costShare)) : DEFAULT_PARAMS.costShare };
+    const params: ForecastParams = {
+      gAdj: inp.fcGAdj ?? defs.gAdj, seasonStrength: inp.fcSeason ?? defs.seasonStrength, capitalUse: inp.fcCapitalUse ?? defs.capitalUse,
+      leadMonths: inp.fcLead ?? defs.leadMonths, turnMonths: inp.fcTurn ?? defs.turnMonths, costShare: inp.fcCost ?? defs.costShare, capMonths: defs.capMonths,
+    };
+    const cap = capitalEvents(today, params.leadMonths + 1, extra.filter(e => e.amount > 0));
+    const back = (d: number) => new Date(Date.parse(today + 'T00:00:00Z') - d * 86_400_000).toISOString().slice(0, 7);
+    const f = catForecastCalc({ hist: fi.hist.filter(h => h.ym <= (partial?.ym ?? lastYm)), cats: fi.cats, lastYm, partial, capital: cap.events, params, horizon: 20, weeksYm: { last: back(14), prev: back(42) } });
+    const data: CatForecastView = { ...f, failed: [...fi.failed, ...cap.failed], defaults: defs };
+    fcCache = { key, at: Date.now(), data };
+    return data;
+  } catch (e) {
+    console.warn('[finAnalytics] прогноз по категориям не посчитан:', (e as Error).message);
+    return null;
+  }
 }
 
 type Snap = { at: string; rows: Array<Pick<PlanRow, 'ym' | 'rev' | 'mp' | 'ebitda' | 'np' | 'equity' | 'credits' | 'investors' | 'assets'>> };
@@ -208,8 +246,14 @@ export async function planView() {
   const startFl = flows.get(start.date.slice(0, 7));
   if (startFl) { const f = flows.get(first) ?? { creditPay: 0, investorPay: 0 }; flows.set(first, { creditPay: f.creditPay + startFl.creditPay, investorPay: f.investorPay + startFl.investorPay }); }
   const events = [...cal.events, ...(inp.events ?? [])].map(e => e.date.slice(0, 7) < first ? { ...e, date: `${first}-01` } : e);
+  const fc = await categoryForecast(rep, hist, today, inp, events);
   const rows: Record<Scenario, PlanRow[]> = { low: [], base: [], high: [] };
-  for (const s of ['low', 'base', 'high'] as const) rows[s] = buildPlan(start, hist, scenario(a, s, inp), events, flows, 18);
+  for (const s of ['low', 'base', 'high'] as const) {
+    // выручка — из прогноза по категориям (если он посчитался); запас товара — от неё же без сезона
+    const revOf = fc ? new Map(fc.months.map(m => [m.ym, { rev: m.rev[s], level: m.level * (m.rev.base > 0 ? m.rev[s] / m.rev.base : 1) }])) : undefined;
+    rows[s] = buildPlan(start, hist, scenario(a, s, inp), events, flows, 18, revOf);
+    if (fc) { const ord = new Map(fc.months.map(m => [m.ym, m.orders[s]])); rows[s] = rows[s].map(r => ({ ...r, orders: ord.get(r.ym) })); }
+  }
 
   // снимок плана: один раз в месяц (первый просмотр месяца), старые не меняются
   const cur = today.slice(0, 7);
@@ -235,6 +279,7 @@ export async function planView() {
     ok: true as const, today, year: rep.year, readAt: rep.readAt, error: rep.error,
     hist, bs: rep.bs.filter(p => p.date >= '2025-07-01'), start, assumptions: a, defaults: base0, inputs: inp,
     rows, need: needFunding(rows.base), needLow: needFunding(rows.low), events, health: signals, planOf,
+    forecast: fc,
   };
 }
 
@@ -287,7 +332,11 @@ export async function taxView() {
   const ratio = ratioDen > 0 ? ratioNum / ratioDen : 0.6;
   const a = { ...defaults(hist, startOf(rep)), ...Object.fromEntries(Object.entries(planInputs()).filter(([k, v]) => v !== undefined && !['events', 'gLow', 'gHigh'].includes(k))) } as Assumptions;
   const lastFull = full.at(-1)?.ym ?? `${year}-01`;
-  const forecast = Array.from({ length: 12 }, (_, i) => Math.max(0, revForecast(hist, a, lastFull, `${year}-${pad(i + 1)}`) * ratio));
+  // тот же прогноз по категориям, что в «Росте»; нет его — старый общий тренд
+  const start = startOf(rep);
+  const fc = start ? await categoryForecast(rep, hist, today, planInputs(), [...calendarFlows(start.date).events, ...(planInputs().events ?? [])]) : null;
+  const fcRev = new Map(fc?.months.map(m => [m.ym, m.rev.base]) ?? []);
+  const forecast = Array.from({ length: 12 }, (_, i) => { const ym = `${year}-${pad(i + 1)}`; return Math.max(0, (fcRev.get(ym) ?? revForecast(hist, a, lastFull, ym)) * ratio); });
 
   // план налога месяца — прогноз базы, запомненный при первом просмотре месяца
   const plans = getJson<Record<string, number>>(`tax_plan_${year}`, {});

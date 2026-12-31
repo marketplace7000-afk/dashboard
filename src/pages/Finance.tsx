@@ -193,7 +193,7 @@ export function Finance() {
   return (
     <div className="sa fin">
       <div className="fin-tabs" role="tablist">
-        {([['summary', 'Сводка'], ['itogi', 'Итоги'], ['growth', 'Рост'], ['balance', 'Баланс'], ['tax', 'Налоги'], ['calendar', 'Календарь'], ['tpl', 'Справочник дней'], ['investors', 'Инвесторы'], ['loans', 'Кредиты'], ['lists', 'Справочники']] as Array<[Tab, string]>).map(([k, l]) => (
+        {([['summary', 'Сводка'], ['itogi', 'Итоги'], ['growth', 'Рост'], ['balance', 'Баланс'], ['tax', 'Налоги'], ['calendar', 'Календарь'], ['investors', 'Инвесторы'], ['loans', 'Кредиты'], ['tpl', 'Справочник дней'], ['lists', 'Статьи и счета']] as Array<[Tab, string]>).map(([k, l]) => (
           <button key={k} role="tab" aria-selected={tab === k} className={tab === k ? 'on' : ''} onClick={() => go(k)}>{l}</button>
         ))}
       </div>
@@ -1215,7 +1215,7 @@ function LoanForm({ loan, meta, onClose, onSaved }: { loan: LoanCalc | null; met
   );
 }
 
-// ═══ Справочники ══════════════════════════════════════════════════════════
+// ═══ Статьи и счета (подсказки полей) ══════════════════════════════════════════════════════════
 type ListKind = 'cat' | 'account' | 'party';
 type ListItem = { name: string; type?: OpType; used: number };
 const LIST_TITLES: Record<ListKind, { title: string; hint: string; add: string }> = {
@@ -1238,8 +1238,8 @@ function ListsTab({ onChange }: { onChange: () => void }) {
     if (!window.confirm(`Убрать «${it.name}» из подсказок?${it.used ? ` Строки календаря (${it.used}) останутся как есть.` : ''}`)) return;
     void send({ action: 'delete', name: it.name }, `Убрано: ${it.name}`);
   };
-  if (err) return <div className="fin-alert">Справочники не загрузились: {err}</div>;
-  if (!data) return <div className="card muted">Загружаю справочники…</div>;
+  if (err) return <div className="fin-alert">Статьи и счета не загрузились: {err}</div>;
+  if (!data) return <div className="card muted">Загружаю статьи и счета…</div>;
   const t = LIST_TITLES[kind];
   const items = data.lists[kind].filter(i => !q.trim() || i.name.toLowerCase().includes(q.trim().toLowerCase()));
   const groups: Array<[string, ListItem[]]> = kind === 'cat'

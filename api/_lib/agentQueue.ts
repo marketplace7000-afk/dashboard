@@ -403,7 +403,7 @@ export function upsertSchedule(s: { id?: number; type: AgentTaskType; params?: R
  * Расписания по умолчанию (МСК). Агент 3 «Конкуренты» — ночью, раньше цен покупателя
  * в 06:00, раз в сутки: отчёты аналитики кабинетов обновляются за прошедший день (14.10.2026).
  */
-const DEFAULT_SCHEDULES: { type: AgentTaskType; marketplace: 'wb' | 'ozon'; cron: string; light?: boolean; positions?: boolean }[] = [
+const DEFAULT_SCHEDULES: { type: AgentTaskType; marketplace: 'wb' | 'ozon' | 'studio'; cron: string; light?: boolean; positions?: boolean }[] = [
   { type: 'competitor_watch', marketplace: 'wb', cron: '40 5 * * *' },
   { type: 'competitor_watch', marketplace: 'ozon', cron: '50 5 * * *' },
   // 15.10: днём — быстрые проходы по витрине (цены, рейтинг, остаток конкурентов), без аналитики кабинета.
@@ -420,6 +420,9 @@ const DEFAULT_SCHEDULES: { type: AgentTaskType; marketplace: 'wb' | 'ozon'; cron
   { type: 'payout_dates', marketplace: 'wb', cron: '10 9 * * *' },
   { type: 'payout_dates', marketplace: 'ozon', cron: '40 15 * * *' },
   { type: 'payout_dates', marketplace: 'wb', cron: '40 15 * * *' },
+  // 31.12.2026: «Зарплата» — задачи дизайнера с его сайта (не площадка, к WB/Ozon не ходит), один запрос < 1 мин.
+  // 07:45 МСК: после ночных проходов и истории продаж Baloo (07:32), до дневной работы агентов.
+  { type: 'designer_stats', marketplace: 'studio', cron: '45 7 * * *' },
 ];
 /** Старые расписания по умолчанию, которые заменены новыми: переписать cron, а не плодить дубли. */
 const RESCHEDULED: Record<string, string> = { '40 11,16 * * *': '20 11 * * *', '50 11,16 * * *': '15 11 * * *' };

@@ -134,6 +134,7 @@ function Person({ p, d, post, busy }: { p: PayPerson; d: PayResponse; post: Post
         ))}
       </ul>
       {p.liveToPay !== null && <div className="pay-warn">После отправки данные изменились: сейчас вышло бы {rub(p.liveToPay)} ({signed(p.liveToPay - p.toPay)}). Сумма сама не меняется: разницу можно внести поправкой в следующий месяц.</div>}
+      {p.role === 'designer' && <DesignerAutoBlock d={d} />}
       {p.role === 'designer' && d.canEdit && d.designer && <DesignerForm key={`${d.month}|${JSON.stringify(d.designer)}`} d={d} post={post} busy={busy} />}
       {canAdj && (adding ? <AdjForm role={p.role} busy={busy} post={post} onClose={() => setAdding(false)} /> : <button className="btn btn-sm pay-add" onClick={() => setAdding(true)}>Добавить поправку</button>)}
     </section>
@@ -153,6 +154,38 @@ function Line({ l }: { l: PayLine }) {
   );
 }
 
+/** Наработка по сайту дизайнера: агент на Mac забирает её раз в сутки. Это подсказка — в расчёт идёт то, что принял РОП. */
+function DesignerAutoBlock({ d }: { d: PayResponse }) {
+  const a = d.designerAuto;
+  if (!d.designer) return null;
+  if (!a) return <div className="pay-auto muted">По сайту дизайнера за этот месяц данных пока нет: агент на Mac забирает их раз в сутки, утром.</div>;
+  const old = Date.now() - a.at > 36 * 3_600_000 && !d.ended;
+  const when = new Date(a.at).toLocaleString('ru-RU', { day: 'numeric', month: 'long', hour: '2-digit', minute: '2-digit', timeZone: 'Europe/Moscow' });
+  const types = Object.entries(a.byType).sort((x, y) => y[1] - x[1]).map(([k, v]) => `${k.toLowerCase()} ${nf.format(v)}`).join(' · ');
+  return (
+    <div className="pay-auto">
+      <div className="pay-auto-h"><b>По сайту дизайнера</b><span className="muted">обновлено {when}</span></div>
+      <AutoBar label="Слайды" fact={a.slides} plan={a.slidesPlan} />
+      <AutoBar label="Циклы обложек" fact={a.cycles} plan={a.cyclesPlan} />
+      {types && <p className="muted">Слайды по видам: {types}.</p>}
+      {a.noQty > 0 && <p className="muted">Без количества: {a.noQty} {a.noQty === 1 ? 'задача' : 'задач(и)'} — не посчитаны, решает РОП.</p>}
+      {old && <div className="pay-warn">Данные старше суток: агент на Mac давно не забирал задачи дизайнера.</div>}
+    </div>
+  );
+}
+
+function AutoBar({ label, fact, plan }: { label: string; fact: number; plan: number | null }) {
+  const pc = plan ? Math.round((fact / plan) * 100) : null;
+  return (
+    <div className="pay-auto-row">
+      <span>{label}</span>
+      <span className="pay-auto-bar" aria-hidden="true"><i className={pc !== null && pc >= 100 ? 'ok' : ''} style={{ width: `${Math.min(100, pc ?? 0)}%` }} /></span>
+      <b>{nf.format(fact)}{plan ? ` из ${nf.format(plan)}` : ''}</b>
+      <span className={pc !== null && pc >= 100 ? 'pay-auto-ok' : 'muted'}>{pc === null ? 'план не задан' : `${pc} %`}</span>
+    </div>
+  );
+}
+
 function DesignerForm({ d, post, busy }: { d: PayResponse; post: Post; busy: boolean }) {
   const s = (v: number | null) => (v === null ? '' : String(v));
   const [plan, setPlan] = useState(s(d.designer!.slidesPlan));
@@ -163,6 +196,7 @@ function DesignerForm({ d, post, busy }: { d: PayResponse; post: Post; busy: boo
       <label>План слайдов<input className="input" inputMode="numeric" value={plan} onChange={e => setPlan(e.target.value)} /></label>
       <label title="Обложки, адаптации и рич-блоки тоже считаются слайдами">Принято слайдов<input className="input" inputMode="numeric" value={slides} onChange={e => setSlides(e.target.value)} /></label>
       <label title="Цикл засчитывается и тогда, когда победила старая обложка">Завершено циклов<input className="input" inputMode="numeric" value={cycles} onChange={e => setCycles(e.target.value)} /></label>
+      {d.designerAuto && <button type="button" className="btn" disabled={busy} title="Вписать числа с сайта дизайнера — потом проверить и сохранить" onClick={() => { setSlides(String(d.designerAuto!.slides)); setCycles(String(d.designerAuto!.cycles)); }}>Подставить с сайта</button>}
       <button className="btn btn-primary" disabled={busy}>Сохранить</button>
       <p className="muted">Слайд – это и обложка, и адаптация, и рич-блок. Цикл засчитывается, даже если победила старая обложка.</p>
     </form>

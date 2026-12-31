@@ -157,6 +157,13 @@ export async function dealsIngest(body: Record<string, unknown>): Promise<{ save
 }
 
 /** «Финансы» (28.12.2026): выплаты из кабинета (Ozon — ближайшая, WB — заявки и статусы) → платёжный календарь. */
+export async function designerStatsIngest(body: Record<string, unknown>): Promise<{ summary: string } | null> {
+  try {
+    const r = await call<{ ok: boolean; summary: string }>(`/api/agent/designer-stats-ingest`, body);
+    return r.status === 200 && r.json?.ok ? { summary: r.json.summary } : null;
+  } catch (e) { localLog(`[api] designer-stats-ingest не прошёл: ${(e as Error).message}`); return null; }
+}
+
 export async function payoutDatesIngest(body: Record<string, unknown>): Promise<{ summary: string } | null> {
   try {
     const r = await call<{ ok: boolean; summary: string }>(`/api/agent/payout-dates-ingest`, body);

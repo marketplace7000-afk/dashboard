@@ -19,6 +19,7 @@ import { payrollPlan } from './plan';
 import type { AuthUser } from './sklad/users';
 import { monthEnd, shiftMonth } from '../../shared/plan';
 import { finCoveredDay } from '../../shared/finReport';
+import { countDesigner, type DesignerAuto, type StudioTask } from '../../shared/designerStats';
 import {
   calcAll, EMPTY_TERMS, PAY_FIRST_MONTH, PAY_FROM_MONTH, PAY_ROLES, PAY_ROLE_LABEL,
   type DesignerFacts, type MpFacts, type PayAccess, type PayAdj, type PayCalc, type PayFacts, type PayPerson, type PayResponse, type PayRole, type PayState, type PayTerms, type PayTermsResponse,
@@ -41,6 +42,7 @@ function getDb(): any {
     CREATE TABLE IF NOT EXISTS pay_terms (from_month TEXT PRIMARY KEY, terms TEXT NOT NULL, user TEXT NOT NULL, at INTEGER NOT NULL);
     CREATE TABLE IF NOT EXISTS pay_person (role TEXT PRIMARY KEY, user_id INTEGER NOT NULL UNIQUE);
     CREATE TABLE IF NOT EXISTS pay_designer (month TEXT PRIMARY KEY, slides_plan INTEGER, slides_fact INTEGER, cycles_fact INTEGER);
+    CREATE TABLE IF NOT EXISTS pay_designer_auto (month TEXT PRIMARY KEY, data TEXT NOT NULL, at INTEGER NOT NULL);
     CREATE TABLE IF NOT EXISTS pay_adj (id INTEGER PRIMARY KEY AUTOINCREMENT, month TEXT NOT NULL, role TEXT NOT NULL, amount INTEGER NOT NULL, reason TEXT NOT NULL, user TEXT NOT NULL, at INTEGER NOT NULL);
     CREATE TABLE IF NOT EXISTS pay_log (id INTEGER PRIMARY KEY AUTOINCREMENT, at INTEGER NOT NULL, user TEXT NOT NULL, month TEXT NOT NULL, action TEXT NOT NULL, detail TEXT NOT NULL);
   `);
@@ -192,6 +194,7 @@ export async function getPayroll(user: AuthUser, monthIn: unknown): Promise<PayR
     submittedBy: row.submitted_by, submittedAt: row.submitted_at, approvedBy: row.approved_by, approvedAt: row.approved_at,
     comment: boss ? row.comment : '', persons, total: persons.reduce((s, p) => s + p.toPay, 0),
     designer: boss || acc.role === 'designer' ? cur.designer : null,
+    designerAuto: boss || acc.role === 'designer' ? withPlans(designerAuto(month), cur.designer.slidesPlan, cur.terms.designer.cyclesPlan) : null,
     finDay: cur.finDay, daysInMonth: Number(monthEnd(month).slice(8)),
     warnings: boss ? live.warnings : [],
     canEdit: boss && draft, canSubmit: boss && draft && !trial && ended && !missing.length, canApprove: acc.kind === 'owner' && row.state === 'submitted',
@@ -211,6 +214,33 @@ function needOwner(user: AuthUser): void {
 }
 function needDraft(month: string): void {
   if (monthRow(month).state !== 'draft') throw new PayError('Расчёт уже отправлен: чтобы изменить его, владелец должен вернуть расчёт');
+}
+
+// ─── Наработка дизайнера с его сайта (агент на Mac, задание designer_stats, 31.12.2026) ─────────────
+
+function designerAuto(month: string): DesignerAuto | null {
+  const r = getDb().prepare('SELECT data FROM pay_designer_auto WHERE month = ?').get(month) as any;
+  if (!r) return null;
+  try { return JSON.parse(r.data) as DesignerAuto; } catch (e) { console.warn('[payroll] наработка дизайнера не читается:', (e as Error).message); return null; }
+}
+
+const withPlans = (a: DesignerAuto | null, slidesPlan: number | null, cyclesPlan: number) =>
+  a && { ...a, slidesPlan, cyclesPlan: cyclesPlan > 0 ? cyclesPlan : null };
+
+/** Приём задач от агента: пересчитать текущий и два прошлых месяца. Пустой список прошлые данные не затирает. */
+export function ingestDesignerTasks(b: any): { summary: string; months: string[] } {
+  const tasks = (Array.isArray(b?.tasks) ? b.tasks : []) as StudioTask[];
+  if (!tasks.length) throw new Error('агент прислал пустой список задач');
+  const cur = mskDate(0).slice(0, 7), at = Date.now();
+  const months = [shiftMonth(cur, -2), shiftMonth(cur, -1), cur];
+  const st = getDb().prepare('INSERT OR REPLACE INTO pay_designer_auto (month, data, at) VALUES (?, ?, ?)');
+  const parts: string[] = [];
+  for (const m of months) {
+    const a = countDesigner(tasks, m, at);
+    st.run(m, JSON.stringify(a), at);
+    parts.push(`${m}: слайдов ${a.slides}, циклов ${a.cycles}${a.noQty ? `, без количества ${a.noQty}` : ''}`);
+  }
+  return { summary: `задач ${tasks.length}; ${parts.join('; ')}`, months };
 }
 
 export function saveDesigner(user: AuthUser, b: any): void {

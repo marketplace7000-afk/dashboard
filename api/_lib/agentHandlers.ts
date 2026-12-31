@@ -138,6 +138,18 @@ export async function handleAgentApi(req: VercelRequest, res: VercelResponse, re
     return;
   }
 
+  // «Зарплата» (сценарий designer_stats, 31.12.2026): задачи дизайнера с его сайта → наработка месяца.
+  if (what === 'designer-stats-ingest') {
+    try {
+      const { ingestDesignerTasks } = await import('./payroll');
+      res.status(200).json({ ok: true, ...ingestDesignerTasks(b ?? {}) });
+    } catch (e) {
+      console.warn('[payroll] приём задач дизайнера от агента:', (e as Error).message);
+      res.status(500).json({ ok: false, error: (e as Error).message });
+    }
+    return;
+  }
+
   // «Закупки» → «Сезонность» (сценарий season_collect, 21.11.2026): частоты запросов по месяцам из кабинета Ozon и Вордстата.
   if (what === 'season-ingest') {
     const { saveAgentRows } = await import('./season');
@@ -181,6 +193,10 @@ export async function handleAgentApi(req: VercelRequest, res: VercelResponse, re
     if (task.type === 'showcase_prices' && !(task.params.skus?.length)) {
       const filled = await fillShowcaseParams(task.params.marketplace, task.params.cabinet);
       task.params = { ...task.params, ...filled };
+    }
+    // Наработка дизайнера: адрес его сайта — только в .env сервера (репозиторий открытый, а сайт пока без входа).
+    if (task.type === 'designer_stats') {
+      task.params = { ...task.params, site: String(process.env.DESIGNER_SITE_URL || '').trim().replace(/\/+$/, '') };
     }
     // Отзывы Ozon: id компании в кабинете = Client-Id Seller API.
     if (task.type === 'ozon_reviews' && !task.params.company_id) {

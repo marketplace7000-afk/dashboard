@@ -10,6 +10,7 @@
  * Факт продаж — все заказы в рублях, включая товары вне плана; самовыкупы из заказов не вычитаются:
  * их учитывает финансист в своей марже (решение владельца 31.12.2026).
  */
+import type { DesignerAuto } from './designerStats';
 export type PayMp = 'wb' | 'ozon';
 export const PAY_ROLES = ['rop', 'ozon', 'wb', 'designer'] as const;
 export type PayRole = typeof PAY_ROLES[number];
@@ -201,6 +202,8 @@ export type PayResponse = {
   comment: string;
   persons: PayPerson[]; total: number;
   designer: DesignerFacts | null;
+  /** Наработка по сайту дизайнера (агент раз в сутки); null — данных нет или не видно этому человеку. */
+  designerAuto: (DesignerAuto & { slidesPlan: number | null; cyclesPlan: number | null }) | null;
   /** По какое число финансист внёс месяц; null — неизвестно. */
   finDay: number | null; daysInMonth: number;
   warnings: string[];

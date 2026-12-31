@@ -14,7 +14,7 @@
 
 export type Marketplace = 'wb' | 'ozon';
 
-export type AgentTaskType = 'showcase_prices' | 'competitor_watch' | 'funnel_compare' | 'ozon_reviews' | 'cabinet_recon' | 'season_collect' | 'deal_watch' | 'payout_dates';
+export type AgentTaskType = 'showcase_prices' | 'competitor_watch' | 'funnel_compare' | 'ozon_reviews' | 'cabinet_recon' | 'season_collect' | 'deal_watch' | 'payout_dates' | 'designer_stats';
 
 export type AgentTaskStatus = 'queued' | 'claimed' | 'running' | 'done' | 'failed' | 'cancelled';
 
@@ -78,6 +78,7 @@ export const TASK_TYPE_TITLES: Record<AgentTaskType, string> = {
   season_collect: 'Сезонность (Ozon, Вордстат)',
   deal_watch: 'Скидки (поиск)',
   payout_dates: 'Даты выплат (кабинеты)',
+  designer_stats: 'Наработка дизайнера',
 };
 
 export const SCENARIO_STAGES: Record<AgentTaskType, StageDef[]> = {
@@ -136,6 +137,11 @@ export const SCENARIO_STAGES: Record<AgentTaskType, StageDef[]> = {
   // Только чтение: открыть одну страницу и поймать ответ, который запрашивает сама страница.
   payout_dates: [
     { stage: 'open',   title: 'Кабинет',             counted: false },
+    { stage: 'ingest', title: 'Отправка в дашборд',  counted: false },
+  ],
+  // «Зарплата» (31.12.2026): задачи дизайнера с его сайта («Контент-студия») — раз в сутки, только чтение.
+  designer_stats: [
+    { stage: 'open',   title: 'Сайт дизайнера',      counted: false },
     { stage: 'ingest', title: 'Отправка в дашборд',  counted: false },
   ],
 };

@@ -6,7 +6,8 @@
  *   менеджер  — оклад + KPI (план и маржа) + OKR, % маржи после налога своей площадки;
  *   дизайнер  — оклад + доплата за план слайдов + доплата за циклы обложки, «всё или ничего».
  * Каждый из двух показателей (план, маржа) весит 50 % KPI: высший уровень — 50 %, средний — 25 %, ниже — 0.
- * У РОПа план — общий по двум площадкам, а маржа — по 25 % за каждую площадку на высшем уровне (средний не считается).
+ * У РОПа план и маржа считаются по каждой площадке отдельно, каждая весит вдвое меньше: план — 25 % на высшем уровне
+ * и 12,5 % на среднем (решение владельца 31.12.2026), маржа — 25 % только на высшем уровне (средний не считается).
  * Факт продаж — все заказы в рублях, включая товары вне плана; самовыкупы из заказов не вычитаются:
  * их учитывает финансист в своей марже (решение владельца 31.12.2026).
  */
@@ -138,21 +139,25 @@ function calcManager(role: PayMp, f: MpFacts, t: PayTerms): PayCalc {
 
 function calcRop(f: PayFacts, t: PayTerms): PayCalc {
   const sum = (a: number | null, b: number | null) => (a === null || b === null ? null : a + b);
-  const p = planLine(sum(f.wb.planRub, f.ozon.planRub), sum(f.wb.factRub, f.ozon.factRub), t, 'План продаж, WB + Ozon');
+  const ps = (['ozon', 'wb'] as const).map(mp => {
+    const { line, level } = planLine(f[mp].planRub, f[mp].factRub, t, `План продаж ${MP_NAME[mp]}`);
+    // Перевыполнение одной площадки не закрывает недобор другой.
+    return { ...line, key: `plan-${mp}`, kpi: level ? KPI_OF[level] / 2 : null };
+  });
   const gs = (['ozon', 'wb'] as const).map(mp => {
     const g = marginLine(f[mp], `Маржа после налога ${MP_NAME[mp]}`, `margin-${mp}`);
     // Площадка даёт РОПу 25 % только на высшем уровне: высшая + средняя = 25 %, две средние = 0 (условия владельца и договор).
     g.line.kpi = g.level === null ? null : g.level === 'full' ? 25 : 0;
     return g.line;
   });
-  const kpi = (p.line.kpi ?? 0) + gs.reduce((s, l) => s + (l.kpi ?? 0), 0);
+  const kpi = [...ps, ...gs].reduce((s, l) => s + (l.kpi ?? 0), 0);
   const margin = sum(f.wb.marginRub, f.ozon.marginRub);
   const bonus: PayLine = {
     key: 'kpi', label: 'KPI от маржи WB + Ozon', goal: `до ${nf(t.rop.marginPct, 2)} %`,
-    fact: `KPI ${kpi} % → ${nf(t.rop.marginPct * kpi / 100, 3)} % от ${rubT(margin)}`, level: null, kpi: null,
+    fact: `KPI ${nf(kpi, 1)} % → ${nf(t.rop.marginPct * kpi / 100, 4)} % от ${rubT(margin)}`, level: null, kpi: null,
     amount: r0(Math.max(0, margin ?? 0) * t.rop.marginPct / 100 * kpi / 100), note: '',
   };
-  return finish('rop', [base(t.rop.base), p.line, ...gs, bonus], kpi, [...mpMissing('ozon', f.ozon), ...mpMissing('wb', f.wb)]);
+  return finish('rop', [base(t.rop.base), ...ps, ...gs, bonus], kpi, [...mpMissing('ozon', f.ozon), ...mpMissing('wb', f.wb)]);
 }
 
 function calcDesigner(d: DesignerFacts, t: PayTerms): PayCalc {

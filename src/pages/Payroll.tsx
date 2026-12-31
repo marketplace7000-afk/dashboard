@@ -16,6 +16,7 @@ import {
 
 const nf = new Intl.NumberFormat('ru-RU', { maximumFractionDigits: 0 });
 const rub = (v: number) => `${nf.format(v)} ₽`;
+const kpiT = (v: number) => new Intl.NumberFormat('ru-RU', { maximumFractionDigits: 1 }).format(v);
 const signed = (v: number) => `${v > 0 ? '+' : '−'}${rub(Math.abs(v))}`;
 const monthName = (m: string) => { const s = new Date(`${m}-15T12:00:00Z`).toLocaleDateString('ru-RU', { month: 'long', year: 'numeric' }).replace(' г.', ''); return s[0].toUpperCase() + s.slice(1); };
 const when = (ms: number | null) => (ms ? new Date(ms).toLocaleString('ru-RU', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit', timeZone: 'Europe/Moscow' }) : '');
@@ -120,7 +121,7 @@ function Person({ p, d, post, busy }: { p: PayPerson; d: PayResponse; post: Post
     <section className="card pay-card">
       <header>
         <div><h2>{PAY_ROLE_LABEL[p.role]}</h2><span className="muted">{p.name || (d.access === 'owner' ? 'учётка не выбрана' : '')}</span></div>
-        <div className="pay-sum"><b>{rub(p.toPay)}</b>{p.kpi !== null && <span className="muted">KPI {p.kpi} %</span>}</div>
+        <div className="pay-sum"><b>{rub(p.toPay)}</b>{p.kpi !== null && <span className="muted">KPI {kpiT(p.kpi)} %</span>}</div>
       </header>
       <ul className="pay-lines">
         {p.lines.map(l => <Line key={l.key} l={l} />)}
@@ -147,7 +148,7 @@ function Line({ l }: { l: PayLine }) {
       <div className="w">
         <b>{l.label}</b>
         {(l.goal || l.fact) && <span className="muted">{l.goal && (l.key === 'okr' || l.key === 'kpi' ? l.goal : `цель ${l.goal}`)}{l.goal && l.fact ? ' · ' : ''}{l.fact && (l.key === 'okr' || l.key === 'kpi' ? l.fact : `факт ${l.fact}`)}</span>}
-        {(l.level || l.note) && <span>{l.level && <i className={`pay-pill ${l.level}`}>{LEVEL[l.level]}{l.kpi !== null ? ` · ${l.kpi} % KPI` : ''}</i>} {l.note && <span className="muted">{l.note}</span>}</span>}
+        {(l.level || l.note) && <span>{l.level && <i className={`pay-pill ${l.level}`}>{LEVEL[l.level]}{l.kpi !== null ? ` · ${kpiT(l.kpi)} % KPI` : ''}</i>} {l.note && <span className="muted">{l.note}</span>}</span>}
       </div>
       <div className="a">{l.amount === null ? '' : rub(l.amount)}</div>
     </li>

@@ -607,6 +607,12 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
     return handlePlan(req, res, String(parts[1] ?? ''), authUser(req));
   }
 
+  // ─── /api/payroll — «Зарплата»: расчёт и согласование (api/_lib/payroll.ts). Доступ проверяет сам модуль.
+  if (section === 'payroll') {
+    const { handlePayroll } = await import('./_lib/payroll');
+    return handlePayroll(req, res, String(parts[1] ?? ''), authUser(req));
+  }
+
   // ─── /api/discounts — «Цены» → «Заявки на скидку» Ozon (api/_lib/discounts.ts).
   if (section === 'discounts') {
     const { handleDiscounts } = await import('./_lib/discounts');

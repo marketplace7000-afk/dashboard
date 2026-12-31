@@ -90,6 +90,10 @@ export function checkSectionAccess(user: AuthUser, section: string, rest: string
   // «Скидки» (17.12.2026) — агент поиска скидок для закупки: только владелец, и чтение, и запись.
   if (section === 'deals') return { reason: 'Доступно только владельцу' };
 
+  // «Зарплата» (31.12.2026): доступ не по галочке, а по привязке учётки к роли — проверяет api/_lib/payroll.ts
+  // (РОП видит всех, остальные только себя, без привязки — отказ).
+  if (section === 'payroll') return null;
+
   if (section === 'wb' || section === 'ozon' || section === 'ozon-perf') {
     // У WB первый сегмент — scope (prices, promotion…), сам путь дальше.
     const path = (section === 'wb' ? rest.slice(1) : rest).join('/');

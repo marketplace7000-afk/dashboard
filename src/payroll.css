@@ -1,0 +1,47 @@
+/* «Зарплата» (31.12.2026). Корень — .sa.pay (стиль А). */
+.pay { display: flex; flex-direction: column; gap: 16px; }
+.pay-bar, .pay-month, .pay-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
+.pay-month { flex-wrap: nowrap; }
+.pay-month .input { width: auto; min-width: 0; font-size: var(--sa-em); font-weight: 600; }
+.pay-spacer { flex: 1 1 auto; }
+.pay .sa-seg button.active { background: var(--accent); color: #fff; }
+.pay h3 { font-size: var(--sa-body); font-weight: 600; margin: 18px 0 8px; }
+.pay-bad { color: var(--bad); }
+.pay-state { display: inline-flex; align-items: center; gap: 6px; padding: 5px 14px; border-radius: 999px; background: var(--bg-3); font-size: var(--sa-cap); font-weight: 500; }
+.pay-state.submitted { background: #fff1db; color: var(--warn); }
+.pay-state.approved { background: #e6f4ea; color: var(--good); }
+.pay-note, .pay-warn, .pay-alert, .pay-ok { border-radius: 10px; padding: 12px 16px; font-size: var(--sa-cap); overflow-wrap: anywhere; }
+.pay-note { background: var(--bg-2); }
+.pay-warn { background: #fff7e6; }
+.pay-alert { background: #fdecec; color: var(--bad); }
+.pay-ok { background: #e6f4ea; color: #14622f; }
+.pay-total { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 14px 24px; }
+.pay-total > div:first-child { display: flex; flex-direction: column; }
+.pay-total > div:first-child b { font-size: var(--sa-big); line-height: 1.15; font-weight: 600; font-variant-numeric: tabular-nums; }
+.pay-total .pay-form { flex: 1 1 100%; }
+.pay-cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(480px, 100%), 1fr)); gap: 16px; align-items: start; }
+.pay-card { display: flex; flex-direction: column; gap: 14px; min-width: 0; }
+.pay-card > header { display: flex; justify-content: space-between; gap: 14px; }
+.pay-card h2 { margin: 0 !important; }
+.pay-sum { display: flex; flex-direction: column; align-items: flex-end; white-space: nowrap; }
+.pay-sum b { font-size: 28px; line-height: 1.15; font-weight: 650; font-variant-numeric: tabular-nums; }
+.pay-lines { list-style: none; margin: 0; padding: 0; }
+.pay-lines li { display: flex; justify-content: space-between; gap: 16px; padding: 11px 0; border-top: 1px solid var(--bg-3); }
+.pay-lines .w { display: flex; flex-direction: column; gap: 4px; min-width: 0; overflow-wrap: anywhere; }
+.pay-lines .w > b { font-size: var(--sa-body); font-weight: 600; }
+.pay-lines .a { display: flex; align-items: flex-start; gap: 8px; white-space: nowrap; font-size: var(--sa-body); font-weight: 600; font-variant-numeric: tabular-nums; }
+.pay-pill { display: inline-block; font-style: normal; border-radius: 999px; padding: 2px 11px; font-size: var(--sa-small); font-weight: 500; }
+.pay-pill.full { background: #e6f4ea; color: var(--good); }
+.pay-pill.mid { background: #fff1db; color: var(--warn); }
+.pay-pill.none { background: #fdecec; color: var(--bad); }
+.pay-add { align-self: flex-start; }
+.pay-form { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 10px 14px; }
+.pay-form label, .pay-terms label { display: flex; flex-direction: column; gap: 5px; font-size: var(--sa-small); color: var(--muted); min-width: 0; }
+.pay-form .input { width: 150px; }
+.pay-form .grow { flex: 1 1 220px; }
+.pay-form .grow .input, .pay-form .input.grow { width: 100%; }
+.pay-form p { flex: 1 1 100%; margin: 0; font-size: var(--sa-small); }
+.pay-terms { display: grid; grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); gap: 12px 16px; margin-bottom: 14px; }
+.pay-terms .input { width: 100%; box-sizing: border-box; }
+.pay-log ul { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; }
+.pay-log li { overflow-wrap: anywhere; }

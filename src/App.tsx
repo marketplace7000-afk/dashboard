@@ -4,7 +4,7 @@ import {
   GaugeIcon, TagIcon, SealPercentIcon, ChatCircleTextIcon, PaperPlaneTiltIcon,
   GearIcon,
   CaretRightIcon, MegaphoneIcon,
-  ListIcon, RobotIcon, ChatsCircleIcon, PulseIcon, CalendarCheckIcon, BinocularsIcon, WarehouseIcon, UsersThreeIcon, PackageIcon, PushPinIcon, WalletIcon, TargetIcon, ShoppingCartIcon
+  ListIcon, RobotIcon, ChatsCircleIcon, PulseIcon, CalendarCheckIcon, BinocularsIcon, WarehouseIcon, UsersThreeIcon, PackageIcon, PushPinIcon, WalletIcon, TargetIcon, ShoppingCartIcon, MoneyIcon
 } from '@phosphor-icons/react';
 import { AgentHosts } from './pages/AgentHosts';
 import { Ostatki } from './pages/Ostatki';
@@ -23,6 +23,7 @@ import { Deals } from './pages/Deals';
 import { Rnp } from './pages/Rnp';
 import { RnpActions } from './pages/RnpActions';
 import { Plan } from './pages/Plan';
+import { Payroll } from './pages/Payroll';
 import { Sklad } from './pages/Sklad';
 import { Access } from './pages/Access';
 import { NotificationsBell } from './components/NotificationsBell';
@@ -38,7 +39,7 @@ import { ErrorBoundary } from './components/ErrorBoundary';
 // закрыт (api/_lib/sklad/archive.ts). Вернуть — false здесь и SKLAD_ENABLED=1 на сервере.
 const SKLAD_ARCHIVED = true;
 
-type Page = 'dashboard' | 'access' | 'sklad' | 'prices' | 'rnp' | 'actions' | 'plan' | 'fbo' | 'reviews' | 'chats' | 'ads' | 'competitors' | 'cards' | 'finance' | 'purchase' | 'deals' | 'collectors' | 'settings';
+type Page = 'dashboard' | 'access' | 'sklad' | 'prices' | 'rnp' | 'actions' | 'plan' | 'payroll' | 'fbo' | 'reviews' | 'chats' | 'ads' | 'competitors' | 'cards' | 'finance' | 'purchase' | 'deals' | 'collectors' | 'settings';
 
 // 25.09.2026: разделы «Прогноз закупок», «Маржинальность», «Распределение»,
 // «ROI и алерты», «BI и финансы», «База знаний», «Себестоимость» удалены по
@@ -66,6 +67,8 @@ const NAV_AFTER_PROCUREMENT: { key: Page; Icon: any; label: string }[] = [
   { key: 'actions',     Icon: CalendarCheckIcon,   label: 'РНП действия' },
   // 02.11.2026: план заказов по артикулам и месяцам вместо таблицы «AV План 2026».
   { key: 'plan',        Icon: TargetIcon,          label: 'План' },
+  // 31.12.2026: расчёт оплаты — владелец, РОП и привязанные к ролям сотрудники (вкладка «Условия»), галочки в «Доступах» нет.
+  { key: 'payroll',     Icon: MoneyIcon,           label: 'Зарплата' },
   // 26.10.2026: остатки на складах площадок по кластерам, поставки, где покупают.
   { key: 'fbo',         Icon: PackageIcon,         label: 'Остатки' },
   { key: 'ads',         Icon: MegaphoneIcon,       label: 'Реклама' },
@@ -101,6 +104,7 @@ const TITLES: Record<Page, string> = {
   rnp: 'Рука на пульсе (РНП)',
   actions: 'РНП действия · что и когда меняли в карточках',
   plan: 'План заказов',
+  payroll: 'Зарплата · расчёт и согласование',
   fbo: 'Остатки',
   ads: 'Реклама',
   competitors: 'Конкуренты',
@@ -131,13 +135,15 @@ export function App() {
   // api/_lib/sklad/users.ts). Фулфилменту и закупщику — только «Склад»: сервер
   // закрывает им остальное сам, здесь только меню.
   const [me, setMe] = useState<{ name: string; role: Role; sections: string[] } | null>(null);
+  // «Зарплата»: сервер говорит, привязан ли человек к роли (null — раздел не показываем).
+  const [payAccess, setPayAccess] = useState<string | null>(null);
   const restricted = !!me && me.sections.every(s => s === 'sklad');
   // 13.12: галочка 'timeslots' больше не пункт меню, а вкладки «Остатков» — сама страницей не считается.
-  const allowed = (k: Page) => (k as string) === 'timeslots' ? false : k === 'actions' ? !restricted : k === 'finance' ? me?.role === 'owner' || !!me?.sections.includes('finance') : k === 'access' || k === 'cards' || k === 'purchase' || k === 'deals' ? me?.role === 'owner'
+  const allowed = (k: Page) => (k as string) === 'timeslots' ? false : k === 'actions' ? !restricted : k === 'payroll' ? me?.role === 'owner' || !!payAccess : k === 'finance' ? me?.role === 'owner' || !!me?.sections.includes('finance') : k === 'access' || k === 'cards' || k === 'purchase' || k === 'deals' ? me?.role === 'owner'
     : !(SKLAD_ARCHIVED && k === 'sklad') && (!me || me.sections.includes(k));
 
   useEffect(() => {
-    if (!logged) { setMe(null); return; }
+    if (!logged) { setMe(null); setPayAccess(null); return; }
     const OWNER = { name: 'Владелец', role: 'owner' as Role, sections: [...NAV_TOP, ...NAV_AFTER_PROCUREMENT, ...NAV_CONFIG].map(n => n.key) };
     // Общая память настроек — вместе с ролью: страницы рисуются уже с серверным архивом и параметрами.
     const ui = loadUiState().finally(() => startUiStateSync());
@@ -147,6 +153,7 @@ export function App() {
         const u = r.data?.user;
         const m = u ? { name: u.name, role: u.role, sections: u.sections ?? OWNER.sections } : OWNER;
         setMe(m);
+        if (!m.sections.every(s => s === 'sklad')) apiGet<{ access: string | null }>('/api/payroll/me').then(x => setPayAccess(x.data?.access ?? null)).catch(e => noteSwallowed('payroll', 'доступ к «Зарплате» не проверен', e));
         if (!m.sections.includes('dashboard')) setPage((m.sections.find(s => !(SKLAD_ARCHIVED && s === 'sklad')) as Page) ?? 'dashboard');
         // Как только вошли — греем ВСЕ данные фоном, чтобы вкладки открывались
         // мгновенно без ожидания «загрузка…» на каждой (просьба клиента 20.07).
@@ -241,7 +248,7 @@ export function App() {
             </div>
           </div>
         </div>
-        <div className={`content ${view === 'rnp' || view === 'actions' || view === 'plan' || view === 'finance' || view === 'purchase' ? 'content-wide' : view === 'prices' || view === 'ads' || view === 'competitors' || view === 'cards' || view === 'sklad' || view === 'fbo' ? 'content-prices' : ''}`}>
+        <div className={`content ${view === 'rnp' || view === 'actions' || view === 'plan' || view === 'payroll' || view === 'finance' || view === 'purchase' ? 'content-wide' : view === 'prices' || view === 'ads' || view === 'competitors' || view === 'cards' || view === 'sklad' || view === 'fbo' ? 'content-prices' : ''}`}>
           <ErrorBoundary key={view ?? 'none'} name={view ? TITLES[view] : ''}>
           {view === 'dashboard' && <Dashboard onNav={navTo} can={k => allowed(k as Page)} />}
           {view === 'sklad' && <Sklad />}
@@ -251,6 +258,7 @@ export function App() {
           {view === 'rnp' && <Rnp />}
           {view === 'actions' && <RnpActions />}
           {view === 'plan' && <Plan />}
+          {view === 'payroll' && <Payroll />}
           {view === 'fbo' && <Ostatki canSupply={!me || me.role === 'owner' || me.sections.includes('timeslots')} />}
           {view === 'ads' && <Ads />}
           {view === 'competitors' && <Competitors />}

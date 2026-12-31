@@ -88,6 +88,8 @@ export type PlanResponse = {
   ok: true; month: string; view: PlanView; today: string;
   state: 'draft' | 'approved' | 'mixed'; basis: PlanBasis;
   approvedBy: string | null; approvedAt: number | null;
+  /** Цель по марже после налога и нижняя граница среднего уровня, %; в «Все площадки» — null. */
+  marginTarget: number | null; marginMid: number | null;
   period: 'past' | 'current' | 'future';
   daysInMonth: number; daysLeft: number; canEdit: boolean; canApprove: boolean;
   factSource: 'api' | 'finance';

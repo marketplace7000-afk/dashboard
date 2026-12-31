@@ -111,6 +111,28 @@ export function Plan() {
   );
 }
 
+const pctIn = (v: number | null) => (v === null ? '' : String(v).replace('.', ','));
+
+/** Цель по марже после налога: согласуется вместе с планом, по ней считается KPI в «Зарплате». */
+function MarginGoal({ data, onSave }: { data: PlanResponse; onSave: (b: { target: string; mid: string }) => Promise<unknown> }) {
+  const [target, setTarget] = useState(pctIn(data.marginTarget));
+  const [mid, setMid] = useState(pctIn(data.marginMid));
+  const [busy, setBusy] = useState(false);
+  const canEdit = data.canEdit && (data.state !== 'approved' || (data.canApprove && data.marginTarget === null));
+  if (!canEdit) return (
+    <div className="plan-goal"><span>Цель по марже после налога: {data.marginTarget === null ? <b className="cm-bad">не задана</b> : <><b>{pctIn(data.marginTarget)} %</b>, средний уровень от <b>{pctIn(data.marginMid)} %</b></>}</span></div>
+  );
+  const changed = target !== pctIn(data.marginTarget) || mid !== pctIn(data.marginMid);
+  return (
+    <form className="plan-goal" onSubmit={async e => { e.preventDefault(); setBusy(true); await onSave({ target, mid }); setBusy(false); }}>
+      <label>Цель по марже после налога, % <input className="input" inputMode="decimal" value={target} onChange={e => setTarget(e.target.value)} /></label>
+      <label>средний уровень от, % <input className="input" inputMode="decimal" value={mid} placeholder="цель − 1" onChange={e => setMid(e.target.value)} /></label>
+      {changed && <button className="btn btn-primary" disabled={busy}>Сохранить цель</button>}
+      <span className="muted">По этой цели считается KPI в «Зарплате»</span>
+    </form>
+  );
+}
+
 function MonthPlan({ view, month, setMonth }: { view: PlanView; month: string; setMonth: (m: string) => void }) {
   const [data, setData] = useState<PlanResponse | null>(null);
   const [err, setErr] = useState('');
@@ -228,6 +250,7 @@ function MonthPlan({ view, month, setMonth }: { view: PlanView; month: string; s
           tick={`Понимаю, что план ${view === 'wb' ? 'WB' : 'Ozon'} на ${monthName(month)} снова станет редактируемым`}
           onNo={() => setReopening(false)} onYes={() => { setReopening(false); void post('unapprove', {}); }} />
       )}
+      {data && mpEdit && <MarginGoal key={`${view}|${month}|${data.marginTarget}|${data.marginMid}`} data={data} onSave={b => post('margin-goal', b)} />}
       {msg && <div className="plan-alert" role="alert">{msg}</div>}
       {undo && <div className="plan-ok">{undo.text} <button className="btn btn-sm" onClick={undo.run}>Отменить</button></div>}
       {!data && <div className="cm-card muted">Загружаю план…</div>}

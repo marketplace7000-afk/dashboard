@@ -151,3 +151,8 @@
 .plan-table.cm-table.cm-list > tbody > tr.cm-row > td:nth-child(n+2):nth-child(-n+6) { padding-left: 5px; padding-right: 5px; }
 .plan-table.cm-table.cm-list > thead > tr > th:nth-child(n+11):nth-child(-n+14),
 .plan-table.cm-table.cm-list > tbody > tr.cm-row > td:nth-child(n+11):nth-child(-n+14) { padding-left: 8px; padding-right: 8px; }
+
+/* цель по марже после налога (31.12.2026) */
+.plan-goal { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 18px; font-size: 18px; }
+.plan-goal label { display: inline-flex; align-items: center; gap: 8px; }
+.plan-goal .input { width: 96px; text-align: center; font-size: 18px; }

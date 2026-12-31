@@ -77,6 +77,8 @@ function getDb(): any {
   try { db.exec('ALTER TABLE plan_fin ADD COLUMN revenue REAL'); db.exec("DELETE FROM plan_meta WHERE key = 'fin:at'"); } catch { /* столбец уже есть */ }
   // Выкуп финансиста (24.12.2026): «Продажи, шт.» ÷ «Кол-во заказов (шт)», как столбец «Выкупаемость, %» в отчёте.
   try { db.exec('ALTER TABLE plan_fin ADD COLUMN sales REAL'); db.exec("DELETE FROM plan_meta WHERE key = 'fin:at'"); } catch { /* столбец уже есть */ }
+  // Цель по марже после налога (31.12.2026): согласуется вместе с планом, по ней считается «Зарплата».
+  for (const c of ['margin_target', 'margin_mid']) { try { db.exec(`ALTER TABLE plan_month ADD COLUMN ${c} REAL`); } catch { /* столбец уже есть */ } }
   return db;
 }
 const metaGet = (k: string): string | null => (getDb().prepare('SELECT value FROM plan_meta WHERE key = ?').get(k) as any)?.value ?? null;
@@ -190,14 +192,14 @@ async function stockMaps(mp: PlanMp): Promise<StockMaps | null> {
   return maps;
 }
 
-async function buildMp(mp: PlanMp, month: string): Promise<{ rows: PlanRow[]; archived: PlanArchived[]; head: { state: string; basis: PlanBasis; approved_by: string | null; approved_at: number | null }; factSource: 'api' | 'finance'; catalog: { article: string; name: string }[]; approxTo: string | null; finMonth: string | null }> {
+async function buildMp(mp: PlanMp, month: string): Promise<{ rows: PlanRow[]; archived: PlanArchived[]; head: { state: string; basis: PlanBasis; approved_by: string | null; approved_at: number | null; margin_target: number | null; margin_mid: number | null }; factSource: 'api' | 'finance'; catalog: { article: string; name: string }[]; approxTo: string | null; finMonth: string | null }> {
   const d = getDb();
   const today = mskDate(0);
   const yesterday = addDays(today, -1);
   const from = monthStart(month), to = monthEnd(month);
   const isPast = to < today, isFuture = from > today;
-  const head = (d.prepare('SELECT state, basis, approved_by, approved_at FROM plan_month WHERE month = ? AND mp = ?').get(month, mp) as any)
-    ?? { state: 'draft', basis: '7d', approved_by: null, approved_at: null };
+  const head = (d.prepare('SELECT state, basis, approved_by, approved_at, margin_target, margin_mid FROM plan_month WHERE month = ? AND mp = ?').get(month, mp) as any)
+    ?? { state: 'draft', basis: '7d', approved_by: null, approved_at: null, margin_target: null, margin_mid: null };
   const lines = d.prepare('SELECT article, qty, price_manual, price_frozen, is_new, name, start_date, comment FROM plan_line WHERE month = ? AND mp = ?').all(month, mp) as Line[];
   const lineBy = new Map(lines.map(l => [l.article, l]));
   const articleRows = d.prepare('SELECT article, status, archived_from FROM plan_article WHERE mp = ?').all(mp) as any[];
@@ -470,6 +472,7 @@ export async function getPlan(viewIn: unknown, monthIn: unknown, user: PlanUser)
   const err = metaGet('fin:error');
   return {
     ok: true, month, view, today, state, basis: parts[0].head.basis,
+    marginTarget: view === 'all' ? null : parts[0].head.margin_target, marginMid: view === 'all' ? null : parts[0].head.margin_mid,
     approvedBy: parts[0].head.approved_by, approvedAt: parts[0].head.approved_at,
     period, daysInMonth, daysLeft: left,
     canEdit: view !== 'all' && canEditMonth(user, month, state),
@@ -639,6 +642,41 @@ export function setBasis(user: PlanUser, b: any): void {
   logChange(user, month, mp, '', 'средний чек за', '', basis === '7d' ? '7 дней' : '30 дней');
 }
 
+/**
+ * Цель по марже после налога и нижняя граница среднего уровня, %. Согласуется вместе с планом: в утверждённом
+ * месяце меняется только через «Открыть для правок». Пустую цель владелец может дописать и в утверждённый месяц.
+ */
+export function setMarginGoal(user: PlanUser, b: any): void {
+  const { month, mp, state } = guard(user, b);
+  const d = getDb();
+  const cur = d.prepare('SELECT margin_target t, margin_mid m FROM plan_month WHERE month = ? AND mp = ?').get(month, mp) as any;
+  if (state === 'approved' && cur?.t !== null) throw new PlanError('План утверждён. Чтобы изменить цель по марже, сначала откройте его для правок');
+  const empty = (v: unknown) => v === null || v === undefined || String(v).trim() === '';
+  const val = (v: unknown) => { const n = Number(String(v).replace(/\s/g, '').replace(',', '.')); if (!Number.isFinite(n) || n < 0 || n > 100) throw new PlanError('Маржа — число от 0 до 100 %'); return Math.round(n * 100) / 100; };
+  const target = empty(b.target) ? null : val(b.target);
+  // Средняя граница по умолчанию — на 1 п. п. ниже цели (условия владельца 31.12.2026).
+  const mid = target === null ? null : empty(b.mid) ? Math.max(0, Math.round((target - 1) * 100) / 100) : val(b.mid);
+  if (target !== null && mid! > target) throw new PlanError('Средняя граница не может быть выше цели');
+  d.prepare('UPDATE plan_month SET margin_target = ?, margin_mid = ? WHERE month = ? AND mp = ?').run(target, mid, month, mp);
+  logChange(user, month, mp, '', 'цель по марже, %', cur?.t, target);
+  logChange(user, month, mp, '', 'средняя маржа от, %', cur?.m, mid);
+}
+
+/**
+ * Для «Зарплаты» (31.12.2026): план и все заказы площадки в рублях, цели по марже. Заказы — вместе с товарами
+ * вне плана и убранными в архив: зарплата считается от всех заказов (решение владельца).
+ */
+export async function payrollPlan(mp: PlanMp, month: string): Promise<{ planApproved: boolean; planRub: number | null; factRub: number | null; marginTarget: number | null; marginMid: number | null }> {
+  const b = await buildMp(mp, month);
+  const planRub = b.rows.filter(r => r.qty > 0).reduce((s, r) => s + r.planRub, 0);
+  const factRub = [...b.rows, ...b.archived].reduce((s, r) => s + r.factRub, 0);
+  return {
+    planApproved: b.head.state === 'approved', planRub: planRub > 0 ? planRub : null,
+    // Ни одного заказа за месяц — это несобранные данные, а не нулевые продажи.
+    factRub: factRub > 0 ? factRub : null, marginTarget: b.head.margin_target, marginMid: b.head.margin_mid,
+  };
+}
+
 export function copyPrevious(user: PlanUser, b: any): number {
   const { month, mp } = guard(user, b);
   const prev = shiftMonth(month, -1);
@@ -763,6 +801,7 @@ export async function handlePlan(req: any, res: any, sub: string, user: PlanUser
       case 'remove': removeLine(user, b); break;
       case 'rename': renameLine(user, b); break;
       case 'basis': setBasis(user, b); break;
+      case 'margin-goal': setMarginGoal(user, b); break;
       case 'copy': return res.status(200).json({ ok: true, copied: copyPrevious(user, b) });
       case 'approve': await approve(user, b, true); break;
       case 'unapprove': await approve(user, b, false); break;

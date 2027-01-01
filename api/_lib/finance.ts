@@ -478,8 +478,10 @@ export function ensureSchedules(who: string, today = mskToday()): { loans: numbe
     }
     res.payouts = ensurePayoutForecasts(who, today);
     // 04.12 (решение владельца): проценты и возвраты по действующим вкладам — тоже; строки считаются от условий вклада, как при его сохранении
+    const openInt = new Map<string, number>();
+    for (const r of finDb().prepare(`SELECT key, plan FROM fin_op WHERE key LIKE 'INV-%#%%' AND status NOT IN ('Исполнено', 'Отменено')`).all() as Array<{ key: string; plan: number }>) openInt.set(r.key, r.plan);
     for (const c of dealsCalc()) {
-      const miss = investorSchedule(c, today).filter(o => o.key && !have.has(o.key));
+      const miss = investorSchedule(c, today, openInt).filter(o => o.key && !have.has(o.key));
       insertOps(miss, who); miss.forEach(o => have.add(o.key!)); res.investors += miss.length;
     }
   });

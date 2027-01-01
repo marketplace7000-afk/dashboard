@@ -107,6 +107,13 @@ process.env.CACHE_DIR = dir;
     const { payDay: _noDay, ...oldPage } = f.dealsCalc().find(x => x.id === sv.id)!;
     f.saveDeal({ ...oldPage, term: 10 }, 'Владелец');   // старая страница без поля «день» — день не сбрасывается
     check('правка со старой страницы: срок 10 мес., день 13 остался', [f.dealsCalc().find(x => x.id === sv.id)!.payDay, f.allOps().filter(o => o.key?.startsWith(sv.id + '#%')).length], [13, 10]);
+    // 01.01.2027: 1-го числа сверка не добавляет «остаток процентов», если проценты текущего месяца ещё стоят в календаре
+    const tn = f.saveDeal({ person: 'ТестЯнв', start: '2030-04-12', amount: 120000, rate: 12, term: 12, mode: 'Ежемесячно' }, 'проверка');
+    const jan = f.allOps().find(o => o.key === tn.id + '#%2031-01')!;
+    f.saveOp({ ...jan, date: '2031-01-02' }, 'Владелец');
+    f.ensureSchedules('Сверка графиков', '2031-01-01');
+    const tnInt = f.allOps().filter(o => o.key?.startsWith(tn.id + '#%') && o.status !== 'Исполнено' && o.date >= '2031-01-01');
+    check('1-го числа нет лишнего «остатка процентов»: строк % = невыплаченным', [tnInt.length, tnInt.some(o => o.key === tn.id + '#%end')], [4, false]);
     const sv31 = f.saveDeal({ person: 'Тест31', start: '2030-12-31', amount: 120000, rate: 12, term: 3, mode: 'Ежемесячно', payDay: 31 }, 'проверка');
     check('день 31 в коротком месяце — последний день месяца', f.allOps().filter(o => o.key?.startsWith(sv31.id + '#%')).map(o => o.date).sort(), ['2031-01-31', '2031-02-28', '2031-03-31']);
     let bad = ''; try { f.saveDeal({ person: 'Тест', start: '2026-12-13', amount: 1000, rate: 10, term: 2, mode: 'Ежемесячно', payDay: 40 }, 'проверка'); } catch (e) { bad = (e as Error).message; }

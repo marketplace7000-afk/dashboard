@@ -169,7 +169,11 @@ export function dayOrder(a: Pick<FinOp, 'id' | 'type' | 'pos'>, b: Pick<FinOp, '
 /** Ключи строк, которые сверка ставит сама (30.11): платежи по кредитам и выплаты площадок. Удалённую будущую — вернёт. */
 export const isGuardedKey = (k: string | null | undefined) => !!k && /^(K-|OZ#|WB#)/.test(k);
 /** Будущие выплаты по вкладу для календаря (ключи `${id}#…`). */
-export function investorSchedule(c: DealCalc, today: string): NewOp[] {
+/**
+ * open — уже стоящие в календаре невыплаченные строки процентов этого вклада (ключ → сумма). Их сумма не попадает
+ * в «остаток процентов» второй раз (01.01.2027: январская строка, перенесённая на 02.01, плюс «остаток» 12.04 — двойной счёт).
+ */
+export function investorSchedule(c: DealCalc, today: string, open?: Map<string, number>): NewOp[] {
   if (c.status !== 'Действует') return [];
   const base = `${c.person} · ${c.name} (${c.id})`;
   const due = c.end < today ? today : c.end;
@@ -194,6 +198,7 @@ export function investorSchedule(c: DealCalc, today: string): NewOp[] {
     } else for (let d = shiftMonth(monthOf(from), 1) + '-01'; d < c.end && left > 0.5; d = addMonths(d, 1)) {
       const s = Math.min(c.monthly, left); left -= s; out.push(mk(d, 'Инвестор — проценты', base + ' · проценты за месяц', s, 'ежемесячно, обычно 1–5 числа', `${c.id}#%${monthOf(d)}`));
     }
+    if (open) for (const [k, v] of open) if (k.startsWith(c.id + '#%') && k !== c.id + '#%end' && !out.some(o => o.key === k)) left -= v;
     if (left > 0.5) out.push(mk(due, 'Инвестор — проценты', base + ' · остаток процентов', Math.round(left), overdue + 'вместе с возвратом тела', `${c.id}#%end`));
   } else if (c.remInt > 0) out.push(mk(due, 'Инвестор — проценты', base + ' · проценты за весь срок', Math.round(c.remInt), overdue + `${c.rate}% годовых, ${c.term} мес.`, `${c.id}#%end`));
   if (c.remBody > 0) out.push(mk(due, 'Инвестор — возврат тела', base + ' · возврат вклада', c.remBody, overdue + 'можно продлить: «Инвесторы» → «Пролонгировать»', `${c.id}#body`));

@@ -104,6 +104,9 @@ process.env.CACHE_DIR = dir;
     check('проценты 13-го (как у Светланы, даты в будущем, чтобы проверка не старела): 12 выплат по 19 500 с 13.01 по 13.12, тело 13.12',
       [svInt.length, svInt[0]?.date, svInt.at(-1)?.date, svInt.every(o => o.plan === 19500 && o.date.endsWith('-13')), svOps.find(o => o.key === sv.id + '#body')?.date],
       [12, '2031-01-13', '2031-12-13', true, '2031-12-13']);
+    const { payDay: _noDay, ...oldPage } = f.dealsCalc().find(x => x.id === sv.id)!;
+    f.saveDeal({ ...oldPage, term: 10 }, 'Владелец');   // старая страница без поля «день» — день не сбрасывается
+    check('правка со старой страницы: срок 10 мес., день 13 остался', [f.dealsCalc().find(x => x.id === sv.id)!.payDay, f.allOps().filter(o => o.key?.startsWith(sv.id + '#%')).length], [13, 10]);
     const sv31 = f.saveDeal({ person: 'Тест31', start: '2030-12-31', amount: 120000, rate: 12, term: 3, mode: 'Ежемесячно', payDay: 31 }, 'проверка');
     check('день 31 в коротком месяце — последний день месяца', f.allOps().filter(o => o.key?.startsWith(sv31.id + '#%')).map(o => o.date).sort(), ['2031-01-31', '2031-02-28', '2031-03-31']);
     let bad = ''; try { f.saveDeal({ person: 'Тест', start: '2026-12-13', amount: 1000, rate: 10, term: 2, mode: 'Ежемесячно', payDay: 40 }, 'проверка'); } catch (e) { bad = (e as Error).message; }

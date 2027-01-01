@@ -664,7 +664,8 @@ export function saveDeal(body: any, who: string, opts: { received?: boolean } = 
   const id = isNew ? nextDealId() : String(body.id);
   const old = isNew ? null : finDb().prepare('SELECT * FROM fin_deal WHERE id = ?').get(id);
   if (!isNew && !old) throw new Error('вклад не найден');
-  const d = cleanDeal(body, id);
+  // 01.01.2027: страница, открытая до выкладки поля «День выплаты процентов», его не присылает — тогда день не сбрасываем
+  const d = cleanDeal(old && body?.payDay === undefined ? { ...body, payDay: old.pay_day } : body, id);
   tx(() => {
     finDb().prepare(UPSERT_DEAL).run(dealParams(d));
     if (isNew && opts.received !== false) finDb().prepare('INSERT INTO fin_move (date, deal_id, kind, amount, comment, source) VALUES (?, ?, ?, ?, ?, ?)').run(d.start, id, 'Вклад получен', d.amount, d.fromId ? `пролонгация ${d.fromId}` : '', who);

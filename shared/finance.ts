@@ -54,6 +54,8 @@ export type InvestorDeal = {
   id: string; person: string; name: string; start: string; amount: number;
   /** % годовых, например 18 */
   rate: number; term: number; mode: DealMode; status: DealStatus; fromId: string | null; comment: string;
+  /** 01.01.2027: день месяца для ежемесячных процентов (13 — каждое 13-е). Нет — как раньше, 1-го числа. */
+  payDay?: number | null;
 };
 export type MoveKind = 'Вклад получен' | 'Проценты' | 'Возврат тела';
 export type InvestorMove = { id: number; date: string; dealId: string; kind: MoveKind; amount: number; comment: string; source: string };
@@ -178,7 +180,18 @@ export function investorSchedule(c: DealCalc, today: string): NewOp[] {
   if (c.mode === 'Ежемесячно') {
     let left = c.remInt;
     const from = c.start > today ? c.start : today;
-    for (let d = shiftMonth(monthOf(from), 1) + '-01'; d < c.end && left > 0.5; d = addMonths(d, 1)) {
+    const pd = c.payDay && c.payDay >= 1 && c.payDay <= 31 ? c.payDay : null;
+    if (pd) {
+      // 01.01.2027: проценты в свой день месяца (например, 13-го): первая выплата — через месяц после вклада, последняя — в день возврата тела
+      for (let k = 1; k <= c.term + 1 && left > 0.5; k++) {
+        const m = shiftMonth(monthOf(c.start), k);
+        const dim = new Date(Date.UTC(Number(m.slice(0, 4)), Number(m.slice(5, 7)), 0)).getUTCDate();
+        const d = `${m}-${String(Math.min(pd, dim)).padStart(2, '0')}`;
+        if (d > c.end) break;
+        if (d < from) continue;   // прошедшие невыплаченные — в «остаток процентов» ниже
+        const s = Math.min(c.monthly, left); left -= s; out.push(mk(d, 'Инвестор — проценты', base + ' · проценты за месяц', s, `ежемесячно, ${pd}-го числа`, `${c.id}#%${monthOf(d)}`));
+      }
+    } else for (let d = shiftMonth(monthOf(from), 1) + '-01'; d < c.end && left > 0.5; d = addMonths(d, 1)) {
       const s = Math.min(c.monthly, left); left -= s; out.push(mk(d, 'Инвестор — проценты', base + ' · проценты за месяц', s, 'ежемесячно, обычно 1–5 числа', `${c.id}#%${monthOf(d)}`));
     }
     if (left > 0.5) out.push(mk(due, 'Инвестор — проценты', base + ' · остаток процентов', Math.round(left), overdue + 'вместе с возвратом тела', `${c.id}#%end`));

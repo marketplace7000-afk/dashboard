@@ -98,9 +98,10 @@ const check = (name: string, got: unknown, want: unknown) => {
     // 04.12: вклады инвесторов — удалённые проценты/возврат встают сами; «Продлить на год» = тело + невыплаченные проценты на 12 мес.
     const deal = f.saveDeal({ person: 'Иван', name: 'Вклад', start: '2026-06-15', amount: 1000000, rate: 24, term: 12, mode: 'Ежемесячно' }, 'проверка');
     const invRows = () => f.allOps().filter(o => o.key?.startsWith(deal.id + '#'));
-    const jan = invRows().find(o => o.key === `${deal.id}#%2027-01`)!;
+    // 01.01.2027: берём ближайшую будущую строку процентов, а не «январь 2027» — проверка не должна стареть
+    const jan = invRows().filter(o => o.key?.includes('#%') && !o.key.endsWith('%end')).sort((x, y) => x.date.localeCompare(y.date))[0]!;
     f.deleteOp(jan.id, 'Владелец');
-    check('удалённые проценты за январь вклада встают сверкой', [f.ensureSchedules('Сверка графиков').investors, invRows().some(o => o.key === `${deal.id}#%2027-01`)], [1, true]);
+    check('удалённые проценты за месяц вклада встают сверкой', [f.ensureSchedules('Сверка графиков').investors, invRows().some(o => o.key === jan.key)], [1, true]);
     const remInt = f.dealsCalc().find(d => d.id === deal.id)!.remInt;
     const nd = f.prolongYear({ id: deal.id }, 'проверка');
     check('продлить на год: новый вклад = тело + проценты, 12 мес., та же ставка, с даты окончания',
@@ -132,7 +133,9 @@ const check = (name: string, got: unknown, want: unknown) => {
       [sv2.amount, sv2.rate, sv2.mode, sv2.start, sv2Rows.filter(o => o.cat === 'Инвестор — проценты').length, sv2Rows[0].plan, sv2Rows[0].date,
         sv2Rows.find(o => o.key === `${sv2.id}#body`)?.date, svRows(sv.id).map(o => o.status)],
       // начало продления — не раньше сегодняшнего дня (14.12: проверка была привязана к дате 13.12 и упала)
-      (() => { const st = [svStart, '2026-12-13'].sort().pop()!; return [1300000, 18, 'Ежемесячно', st, 12, 19500, '2027-01-01', `2027${st.slice(4)}`, ['Исполнено']]; })());
+      (() => { const st = [svStart, '2026-12-13'].sort().pop()!; // 01.01.2027: первая выплата — 1-е число следующего месяца, тело — через год от начала (не зашитые даты)
+        const y = Number(st.slice(0, 4)), m = Number(st.slice(5, 7)); const next = m === 12 ? `${y + 1}-01-01` : `${y}-${String(m + 1).padStart(2, '0')}-01`;
+        return [1300000, 18, 'Ежемесячно', st, 12, 19500, next, `${y + 1}${st.slice(4)}`, ['Исполнено']]; })());
 
     // 10.12: строку перетащили в другой день — переезжает на новую дату и встаёт на своё место
     const [m1, m2] = ['2026-12-16', '2026-12-13'].map(date => f.saveOp({ date, type: 'out', cat: 'Статья', descr: 'перенос ' + date, plan: 100, fact: null, status: 'План', account: '', resp: '', comment: '', key: null }, 'проверка'));

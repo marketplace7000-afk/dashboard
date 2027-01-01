@@ -868,7 +868,7 @@ function InvestorsTab({ meta, onOpenMonth }: { meta: Meta; onOpenMonth: (m: stri
                 <div className="fin-dc num"><span className="l">Осталось</span><b>{rub(d.owed)}</b><span className={`fin-pill ${act ? 'conf' : 'done'}`}>{d.status}</span></div>
                 <div className="fin-deal-foot">
                   <div className="fin-deal-info">
-                    <span>{d.mode === 'Ежемесячно' ? `Проценты ежемесячно по ${rub(d.monthly)}` : `Проценты в конце срока: ${rub(d.totalInt)}`}</span>
+                    <span>{d.mode === 'Ежемесячно' ? `Проценты ежемесячно по ${rub(d.monthly)}${d.payDay ? `, ${d.payDay}-го числа` : ''}` : `Проценты в конце срока: ${rub(d.totalInt)}`}</span>
                     <span>Выплачено процентов: <b>{rub(d.paidInt)}</b>{d.returned > 0 ? <> · возвращено тела: <b>{rub(d.returned)}</b></> : null}</span>
                     {d.comment && <span className="muted">{d.comment}</span>}
                   </div>
@@ -984,6 +984,7 @@ function DealForm({ dlg, meta, today, onClose, onSaved }: { dlg: DealDialog; met
     person: d?.person ?? '', name: dlg.kind === 'prolong' ? '' : d?.name ?? '', start: dlg.kind === 'prolong' ? d!.end : dlg.kind === 'edit' ? d!.start : today,
     amount: String(dlg.kind === 'prolong' ? d!.remBody : dlg.kind === 'return' ? d!.remBody : dlg.kind === 'pay' ? (d!.monthly || d!.remInt) : d?.amount ?? ''),
     rate: String(d?.rate ?? ''), term: String(d?.term ?? 12), mode: d?.mode ?? 'Ежемесячно', comment: dlg.kind === 'edit' ? d!.comment : '', date: today, addInt: false,
+    payDay: d?.payDay ? String(d.payDay) : '',
   });
   const [err, setErr] = useState(''); const [busy, setBusy] = useState(false);
   const num = (s: string) => Number(s.replace(/\s/g, '').replace(',', '.'));
@@ -994,7 +995,7 @@ function DealForm({ dlg, meta, today, onClose, onSaved }: { dlg: DealDialog; met
   const save = async () => {
     setBusy(true);
     try {
-      if (dlg.kind === 'new' || dlg.kind === 'edit') await apiPost('/api/finance/investors/deal', { deal: { id: d?.id, status: d?.status, fromId: d?.fromId, person: f.person, name: f.name, start: f.start, amount: num(f.amount), rate: num(f.rate), term: num(f.term), mode: f.mode, comment: f.comment } });
+      if (dlg.kind === 'new' || dlg.kind === 'edit') await apiPost('/api/finance/investors/deal', { deal: { id: d?.id, status: d?.status, fromId: d?.fromId, person: f.person, name: f.name, start: f.start, amount: num(f.amount), rate: num(f.rate), term: num(f.term), mode: f.mode, comment: f.comment, payDay: f.mode === 'Ежемесячно' && f.payDay.trim() ? num(f.payDay) : null } });
       else if (dlg.kind === 'pay') await apiPost('/api/finance/investors/move', { move: { dealId: d!.id, kind: 'Проценты', date: f.date, amount: num(f.amount), comment: f.comment } });
       else if (dlg.kind === 'return') await apiPost('/api/finance/investors/move', { move: { dealId: d!.id, kind: 'Возврат тела', date: f.date, amount: num(f.amount), comment: f.comment } });
       else if (dlg.kind === 'quick') {
@@ -1054,6 +1055,9 @@ function DealForm({ dlg, meta, today, onClose, onSaved }: { dlg: DealDialog; met
           <Field label="Проценты">
             <select className="input" value={f.mode} onChange={e => setF({ ...f, mode: e.target.value as DealCalc['mode'] })}><option>Ежемесячно</option><option>В конце срока</option></select>
           </Field>
+          {f.mode === 'Ежемесячно' && <Field label="День выплаты процентов">
+            <input className="input" inputMode="numeric" value={f.payDay} placeholder={`1 (или ${Number(f.start.slice(8, 10)) || 1} — как день вклада)`} onChange={e => setF({ ...f, payDay: e.target.value.replace(/\D/g, '').slice(0, 2) })} />
+          </Field>}
         </>}
         {dlg.kind === 'prolong' && d!.remInt > 0 && <label className="fin-check wide"><input type="checkbox" checked={f.addInt} onChange={e => setF({ ...f, addInt: e.target.checked })} /> Прибавить невыплаченные проценты {rub(d!.remInt)} к сумме нового вклада</label>}
         <Field label="Комментарий" wide><input className="input" value={f.comment} onChange={e => setF({ ...f, comment: e.target.value })} /></Field>

@@ -97,6 +97,17 @@ process.env.CACHE_DIR = dir;
     const mark = f.dealHistory(d3.id).find(e => e.action === 'op.edit' && e.text.includes('возврат тела'))!;
     f.undoAction({ dealId: d3.id, logId: mark.id }, 'проверка');
     check('отменили отметку возврата в календаре — вклад снова открыт', f.dealsCalc().find(x => x.id === d3.id)!.status, 'Действует');
+    // 01.01.2027: проценты в свой день месяца — Светлана: 1 300 000 под 18 % на год с 13.12.2026, проценты 13-го, тело 13.12.2027
+    const sv = f.saveDeal({ person: 'Светлана', start: '2030-12-13', amount: 1300000, rate: 18, term: 12, mode: 'Ежемесячно', payDay: 13 }, 'проверка');
+    const svOps = f.allOps().filter(o => o.key?.startsWith(sv.id + '#')).sort((x, y) => x.date.localeCompare(y.date));
+    const svInt = svOps.filter(o => o.cat === 'Инвестор — проценты');
+    check('проценты 13-го (как у Светланы, даты в будущем, чтобы проверка не старела): 12 выплат по 19 500 с 13.01 по 13.12, тело 13.12',
+      [svInt.length, svInt[0]?.date, svInt.at(-1)?.date, svInt.every(o => o.plan === 19500 && o.date.endsWith('-13')), svOps.find(o => o.key === sv.id + '#body')?.date],
+      [12, '2031-01-13', '2031-12-13', true, '2031-12-13']);
+    const sv31 = f.saveDeal({ person: 'Тест31', start: '2030-12-31', amount: 120000, rate: 12, term: 3, mode: 'Ежемесячно', payDay: 31 }, 'проверка');
+    check('день 31 в коротком месяце — последний день месяца', f.allOps().filter(o => o.key?.startsWith(sv31.id + '#%')).map(o => o.date).sort(), ['2031-01-31', '2031-02-28', '2031-03-31']);
+    let bad = ''; try { f.saveDeal({ person: 'Тест', start: '2026-12-13', amount: 1000, rate: 10, term: 2, mode: 'Ежемесячно', payDay: 40 }, 'проверка'); } catch (e) { bad = (e as Error).message; }
+    check('день выплаты вне 1–31 не сохраняется', bad, 'день выплаты процентов — число от 1 до 31');
     const l = f.saveLoan({ loan: { lender: 'Банк' }, schedule: { first: '2026-12-01', count: 3, payment: 500, every: 'week' } }, 'проверка');
     check('новый кредит: номер и график', [l.id, l.leftCount, l.leftSum], ['K-1', 3, 1500]);
     f.deleteOp(a.id, 'проверка');

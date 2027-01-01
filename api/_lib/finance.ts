@@ -74,6 +74,8 @@ export function finDb(): any {
   `);
   // 30.11: порядок строк внутри дня (перетаскивание мышкой)
   if (!(db.prepare('PRAGMA table_info(fin_op)').all() as Array<{ name: string }>).some(c => c.name === 'pos')) db.exec('ALTER TABLE fin_op ADD COLUMN pos REAL');
+  // 01.01.2027: день месяца ежемесячных процентов вклада (NULL — 1-го числа, как раньше)
+  if (!(db.prepare('PRAGMA table_info(fin_deal)').all() as Array<{ name: string }>).some(c => c.name === 'pay_day')) db.exec('ALTER TABLE fin_deal ADD COLUMN pay_day INTEGER');
   return db;
 }
 /** Только для проверок. */
@@ -155,7 +157,7 @@ export async function refreshBalance(who: string): Promise<{ settings: FinSettin
   try { return await job; } finally { if (balanceBusy === job) balanceBusy = null; }
 }
 
-const rowDeal = (r: any): InvestorDeal => ({ id: r.id, person: r.person, name: r.name, start: r.start, amount: r.amount, rate: r.rate, term: r.term, mode: r.mode, status: r.status, fromId: r.from_id, comment: r.comment });
+const rowDeal = (r: any): InvestorDeal => ({ id: r.id, person: r.person, name: r.name, start: r.start, amount: r.amount, rate: r.rate, term: r.term, mode: r.mode, status: r.status, fromId: r.from_id, comment: r.comment, payDay: r.pay_day ?? null });
 const rowMove = (r: any): InvestorMove => ({ id: r.id, date: r.date, dealId: r.deal_id, kind: r.kind, amount: r.amount, comment: r.comment, source: r.source });
 /**
  * 10.12: проценты, отмеченные «Исполнено» прямо в календаре (не кнопкой «Выплатить %»), — тоже выплата.
@@ -633,8 +635,12 @@ function rebuildDealOps(id: string, who: string) {
   insertOps(investorSchedule(c, mskToday()).filter(o => !have.has(o.key)), who);
 }
 function nextDealId(): string {
+  // 01.01.2027: номер удалённого (отменённого продления) вклада второй раз не выдаём — иначе в «Истории» нового вклада
+  // всплывали действия старого (INV-046 был у Татьяны 07.12, потом у Светланы 10.12)
   const r = finDb().prepare(`SELECT id FROM fin_deal`).all() as Array<{ id: string }>;
-  const n = r.reduce((m, x) => Math.max(m, Number(x.id.replace(/\D/g, '')) || 0), 0) + 1; return 'INV-' + String(n).padStart(3, '0');
+  const logged = (finDb().prepare(`SELECT detail FROM fin_log WHERE action = 'deal.add'`).all() as Array<{ detail: string }>)
+    .map(x => { const m = /"id":"INV-(\d+)"/.exec(x.detail); return m ? Number(m[1]) : 0; });
+  const n = Math.max(0, ...r.map(x => Number(x.id.replace(/\D/g, '')) || 0), ...logged) + 1; return 'INV-' + String(n).padStart(3, '0');
 }
 function cleanDeal(d: any, id: string): InvestorDeal {
   const s = (v: unknown, n = 200) => String(v ?? '').trim().slice(0, n);
@@ -645,11 +651,13 @@ function cleanDeal(d: any, id: string): InvestorDeal {
   if (!(term > 0 && term <= 120)) throw new Error('срок — месяцев, от 1 до 120');
   const mode = d.mode === 'Ежемесячно' ? 'Ежемесячно' : 'В конце срока';
   const status = ['Действует', 'Возвращён', 'Пролонгирован'].includes(d.status) ? d.status : 'Действует';
-  return { id, person: s(d.person), name: s(d.name) || `${s(d.person)} ${d.start.slice(8, 10)}.${d.start.slice(5, 7)}.${d.start.slice(0, 4)}`, start: d.start, amount, rate, term, mode, status, fromId: d.fromId ? s(d.fromId, 20) : null, comment: s(d.comment, 1000) };
+  const pd = d.payDay === null || d.payDay === undefined || d.payDay === '' ? null : Math.round(Number(d.payDay));
+  if (pd !== null && !(pd >= 1 && pd <= 31)) throw new Error('день выплаты процентов — число от 1 до 31');
+  return { id, person: s(d.person), name: s(d.name) || `${s(d.person)} ${d.start.slice(8, 10)}.${d.start.slice(5, 7)}.${d.start.slice(0, 4)}`, start: d.start, amount, rate, term, mode, status, fromId: d.fromId ? s(d.fromId, 20) : null, comment: s(d.comment, 1000), payDay: mode === 'Ежемесячно' ? pd : null };
 }
-const UPSERT_DEAL = `INSERT INTO fin_deal (id, person, name, start, amount, rate, term, mode, status, from_id, comment) VALUES (@id, @person, @name, @start, @amount, @rate, @term, @mode, @status, @from_id, @comment)
-  ON CONFLICT(id) DO UPDATE SET person=excluded.person, name=excluded.name, start=excluded.start, amount=excluded.amount, rate=excluded.rate, term=excluded.term, mode=excluded.mode, status=excluded.status, from_id=excluded.from_id, comment=excluded.comment`;
-const dealParams = (d: InvestorDeal) => ({ id: d.id, person: d.person, name: d.name, start: d.start, amount: d.amount, rate: d.rate, term: d.term, mode: d.mode, status: d.status, from_id: d.fromId, comment: d.comment });
+const UPSERT_DEAL = `INSERT INTO fin_deal (id, person, name, start, amount, rate, term, mode, status, from_id, comment, pay_day) VALUES (@id, @person, @name, @start, @amount, @rate, @term, @mode, @status, @from_id, @comment, @pay_day)
+  ON CONFLICT(id) DO UPDATE SET person=excluded.person, name=excluded.name, start=excluded.start, amount=excluded.amount, rate=excluded.rate, term=excluded.term, mode=excluded.mode, status=excluded.status, from_id=excluded.from_id, comment=excluded.comment, pay_day=excluded.pay_day`;
+const dealParams = (d: InvestorDeal) => ({ id: d.id, person: d.person, name: d.name, start: d.start, amount: d.amount, rate: d.rate, term: d.term, mode: d.mode, status: d.status, from_id: d.fromId, comment: d.comment, pay_day: d.payDay ?? null });
 
 export function saveDeal(body: any, who: string, opts: { received?: boolean } = {}): DealCalc {
   const isNew = !body?.id;
@@ -722,9 +730,14 @@ const UNDOABLE = new Set(['deal.pay', 'deal.move', 'deal.edit', 'deal.prolong', 
 const rr = (n: unknown) => `${Math.round(Number(n) || 0).toLocaleString('ru-RU')} ₽`;
 const dm = (d: unknown) => (typeof d === 'string' && d.length >= 10 ? `${d.slice(8, 10)}.${d.slice(5, 7)}.${d.slice(0, 4)}` : '');
 function dealLogRows(id: string): Array<{ id: number; ts: string; who: string; action: string; d: any }> {
-  return (finDb().prepare(`SELECT id, ts, who, action, detail FROM fin_log WHERE detail LIKE ? ORDER BY id DESC LIMIT 200`).all(`%"${id}%`) as any[])
+  // номер вклада мог принадлежать удалённому раньше вкладу — берём только события после последнего «вклад записан» с этим номером
+  const born = (finDb().prepare(`SELECT id, detail FROM fin_log WHERE action = 'deal.add' AND detail LIKE ? ORDER BY id DESC`).all(`%"${id}"%`) as any[])
+    .find(r => { try { return JSON.parse(r.detail)?.to?.id === id; } catch { return false; } })?.id ?? 0;
+  return (finDb().prepare(`SELECT id, ts, who, action, detail FROM fin_log WHERE detail LIKE ? AND id >= ? ORDER BY id DESC LIMIT 200`).all(`%"${id}%`, born) as any[])
     .map(r => { let d: any = null; try { d = JSON.parse(r.detail); } catch { d = null; } return { id: r.id, ts: r.ts, who: r.who, action: r.action, d }; })
-    .filter(r => r.d && (r.action !== 'op.edit' || String(r.d.to?.key ?? r.d.from?.key ?? '').startsWith(id + '#')));
+    .filter(r => r.d && (r.action !== 'op.edit' || String(r.d.to?.key ?? r.d.from?.key ?? '').startsWith(id + '#'))
+      && (r.action !== 'deal.add' || r.d.to?.id === id)   // «вклад записан» — только свой, не продления, которое ссылается на этот вклад
+      && (r.action !== 'deal.unprolong' || r.d.back === id || r.d.deleted?.id === id));
 }
 const undoneIds = (): Set<number> => new Set((finDb().prepare(`SELECT detail FROM fin_log WHERE action = 'undo'`).all() as any[]).map(r => { try { return Number(JSON.parse(r.detail).logId); } catch { return 0; } }));
 function eventText(id: string, r: { action: string; d: any }): string {
@@ -732,7 +745,7 @@ function eventText(id: string, r: { action: string; d: any }): string {
   switch (r.action) {
     case 'deal.add': return `Вклад записан: ${rr(d.to?.amount)}, ${d.to?.rate}% на ${d.to?.term} мес., с ${dm(d.to?.start)}`;
     case 'deal.edit': {
-      const ch: string[] = []; const L: Record<string, string> = { amount: 'сумма', rate: 'ставка', term: 'срок', start: 'дата вклада', mode: 'проценты', name: 'название', person: 'инвестор', comment: 'комментарий', status: 'статус' };
+      const ch: string[] = []; const L: Record<string, string> = { amount: 'сумма', rate: 'ставка', term: 'срок', start: 'дата вклада', mode: 'проценты', name: 'название', person: 'инвестор', comment: 'комментарий', status: 'статус', payDay: 'день процентов' };
       for (const k of Object.keys(L)) if (d.from && d.to && String(d.from[k] ?? '') !== String(d.to[k] ?? '')) ch.push(`${L[k]}: ${d.from[k] || '—'} → ${d.to[k] || '—'}`);
       return `Вклад изменён${ch.length ? ': ' + ch.join('; ') : ''}`;
     }
@@ -759,6 +772,7 @@ export function dealHistory(id: string): DealEvent[] {
     const ev: DealEvent = { id: r.id, ts: r.ts, who: r.who, action: r.action, text: eventText(id, r), canUndo: false, undone: undone.has(r.id) };
     if (!UNDOABLE.has(r.action) || ev.undone) return ev;
     if (r.action === 'deal.prolong' && r.d.from !== id && r.d.to !== id) return ev;
+    if (r.action === 'deal.prolong' && !finDb().prepare('SELECT 1 FROM fin_deal WHERE id = ?').get(r.d.to)) { ev.why = 'продление уже отменено'; return ev; }
     if (r.action === 'op.edit') {
       const cur = finDb().prepare('SELECT * FROM fin_op WHERE id = ?').get(r.d.to?.id ?? r.d.from?.id);
       if (!cur) { ev.why = 'строки уже нет'; return ev; }
@@ -850,7 +864,8 @@ export function unprolong(body: any, who: string): DealCalc {
     finDb().prepare(`UPDATE fin_deal SET status = 'Действует' WHERE id = ?`).run(old.id);
     rebuildDealOps(old.id, who);
   });
-  log(who, 'deal.unprolong', { deleted: d, moves, ops, back: old.id });
+  // запись журнала режется до 4000 знаков: строки календаря — коротко, чтобы запись оставалась целой и её видела «История»
+  log(who, 'deal.unprolong', { back: old.id, deleted: d, moves, ops: ops.map(o => ({ id: o.id, date: o.date, plan: o.plan, status: o.status, key: o.key })) });
   return dealsCalc().find(x => x.id === old.id)!;
 }
 export function prolong(body: any, who: string): DealCalc {
@@ -866,7 +881,7 @@ export function prolong(body: any, who: string): DealCalc {
     finDb().prepare(`DELETE FROM fin_op WHERE key LIKE ? AND status NOT IN ('Исполнено')`).run(`${old.id}#%`);
     if (keepInt > 0.5) insertOps(investorSchedule({ ...oc, mode: 'В конце срока', remBody: 0, remInt: keepInt }, mskToday())
       .map(o => ({ ...o, comment: 'вклад продлён без этих процентов — выплатить' })), who);
-    created = saveDeal({ person: old.person, name: body.name, start: body.start, amount: body.amount, rate: body.rate, term: body.term, mode: body.mode, fromId: old.id, comment: body.comment ?? '' }, who);
+    created = saveDeal({ person: old.person, name: body.name, start: body.start, amount: body.amount, rate: body.rate, term: body.term, mode: body.mode, fromId: old.id, comment: body.comment ?? '', payDay: body.payDay !== undefined ? body.payDay : old.pay_day }, who);
   });
   log(who, 'deal.prolong', { from: old.id, to: created!.id });
   return created!;
